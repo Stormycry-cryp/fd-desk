@@ -191,7 +191,7 @@ export interface CaseReview { tags: Id[]; effectiveTags: Id[]; inherited: boolea
 export interface CaseTag { id: Id; group: string; label: string; lines: Line[]; tone: "bad" | "good" | "neutral"; order: number; archived: boolean; uses: number }
 export interface CaseStep { rowKey: Id; index: number; result: StepResult; pattern: Pattern; createdAt: Timestamp; prompt: string; inputs: Media[]; outputs: Media[]; durationSeconds: number | null; points: number; review: CaseReview | null; annotationCount: number; lastAnnotation: { text: string; at: Timestamp } | null }
 export interface CaseRow {
-  id: Id; unit: CaseUnit; line: Line
+  id: Id; sourceId: string; unit: CaseUnit; line: Line
   enterprise: EnterpriseRef & { level: Level | null; movement: Movement | null }
   user: Task["user"]; outcome: CaseOutcome; startedAt: Timestamp; endedAt: Timestamp
   stepCount: number; downloadedAt: number | null; intent: string | null; mode: string; model: string | null

@@ -67,6 +67,10 @@ def test_real_counts_outcomes_facets_and_detail(real_cases):
     assert tasks["total"] == overview["tasks"]["value"]
     videos = page(client, line="video")
     assert all(item["unit"] == "task" for item in videos["items"])
+    for listing in (result, tasks, videos):
+        for item in listing["items"]:
+            source = context.cases.index.facts[item["unit"], item["id"]]
+            assert item["sourceId"] == context.cases.index.rows[source.indices[0]].source_id
     assert tasks["summary"]["outcomes"]["grind"] == 0
     filtered = page(client, outcome="bad", level="heavy,medium")
     counts = {item["key"]: item["count"] for item in filtered["facets"]["outcomes"]}
@@ -76,6 +80,7 @@ def test_real_counts_outcomes_facets_and_detail(real_cases):
     detail = client.get(f"/api/cases/{fact.id}", params={"unit": "chain", "week": "2026-11-02"}).json()
     assert len(detail["steps"]) == detail["stepCount"] == len(fact.indices)
     assert fact.id == digest("chain|" + detail["first"]["rowKey"])
+    assert detail["sourceId"] == context.cases.index.rows[fact.indices[0]].source_id
     assert [step["index"] for step in detail["steps"]] == list(range(len(fact.indices)))
     assert detail["last"] == detail["steps"][-1]
     for source in context.cases.index.by_line["inspiration", "chain"]:
@@ -84,7 +89,9 @@ def test_real_counts_outcomes_facets_and_detail(real_cases):
         if deleted and not any(row.downloaded and row.status != "deleted" and not row.failed for row in steps[deleted[-1] + 1:]):
             assert source.outcome == "bad"
         if source.outcome == "grind":
-            assert not steps[0].downloaded and any(row.downloaded for row in steps[1:])
+            valid_downloads = [index for index, row in enumerate(steps)
+                               if row.downloaded and row.status != "deleted" and not row.failed]
+            assert valid_downloads and valid_downloads[0] > 0
     assert client.get("/api/cases", params={"line": "inspiration", "from": "2026-11-08", "to": "2026-11-02"}).status_code == 422
     assert client.get("/api/cases", params={"line": "inspiration", "limit": 201}).status_code == 422
 

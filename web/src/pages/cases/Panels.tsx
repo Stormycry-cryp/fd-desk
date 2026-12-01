@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
+import type { ReactNode } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { call } from "../../api/client"
 import { errorText } from "../../api/next"
@@ -10,7 +11,7 @@ import { Icon } from "../../ui/icons"
 import { Menu, Popover, Tooltip, toast } from "../../ui/overlays"
 import { JobProgress } from "../../ui/insight"
 import { TrendChart } from "../../ui/charts"
-import type { CaseBatch, CaseFilters, CaseSampleStrategy, CaseTag, Row } from "./types"
+import type { CaseFilters, CaseSampleStrategy, CaseTag, Row } from "./types"
 import { caseKey, emptyFilters } from "./types"
 import { strategyName } from "./model"
 import { createBatch, deleteAnalysis, deleteBatch, estimate, exportCases, makeTemplate, startAnalysis, useBatchRows, useBatches, useLibraryStats, type ViewAnalysis } from "./data"
@@ -210,7 +211,12 @@ const AnalysisCard = ({ a, p }: { a: ViewAnalysis; p: Page }) => {
   )
 }
 
-export const BatchesPanel = ({ p, initial }: { p: Page; initial: string | null }) => {
+export const BatchesPanel = ({ p, initial, onBatchChange, renderRecords }: {
+  p: Page
+  initial: string | null
+  onBatchChange: () => void
+  renderRecords: (id: string, title: string, records: ReturnType<typeof useBatchRows>["records"], focusRequest: { pending: boolean }) => ReactNode
+}) => {
   const qc = useQueryClient()
   const batches = useBatches(p.line, p.ready)
   const [strategy, setStrategy] = useState<CaseSampleStrategy>("problems")
@@ -218,9 +224,14 @@ export const BatchesPanel = ({ p, initial }: { p: Page; initial: string | null }
   const [per, setPer] = useState("3")
   const [skip, setSkip] = useState(true)
   const [busy, setBusy] = useState(false)
-  const [openId, setOpenId] = useState<string | null>(initial)
-  const rows = useBatchRows(openId)
-  const opened = batches.find((b) => b.id === openId) ?? null
+  const [active, setActive] = useState(() => initial ? { id: initial, pending: false } : null)
+  const openId = active?.id ?? null
+  const { batch, records } = useBatchRows(openId)
+  const batchTitle = batch?.name ?? batches.find((b) => b.id === openId)?.name
+  useEffect(onBatchChange, [openId, onBatchChange])
+  const open = (id: string | null, pending = false) => {
+    setActive(id ? { id, pending } : null)
+  }
   const anyFilter = JSON.stringify(p.filters) !== JSON.stringify(emptyFilters)
   const per2 = strategy === "per_enterprise" || strategy === "per_intent"
   const go = async () => {
@@ -228,11 +239,10 @@ export const BatchesPanel = ({ p, initial }: { p: Page; initial: string | null }
     setBusy(true)
     try {
       const n = Number(size)
-      const { batch, rows } = await createBatch({ line: p.line, from: p.week, to: weekEnd(p.week), unit: p.unit, filters: p.filters, legacy: p.legacy, strategy, size: n, perGroup: Number(per), name: `${weekShort(p.week)} · ${strategyName[strategy]} ${per2 ? `每组 ${per}` : `${n} 条`}`, skip })
+      const batch = await createBatch({ line: p.line, from: p.week, to: weekEnd(p.week), unit: p.unit, filters: p.filters, legacy: p.legacy, strategy, size: n, perGroup: Number(per), name: `${weekShort(p.week)} · ${strategyName[strategy]} ${per2 ? `每组 ${per}` : `${n} 条`}`, skip })
       qc.invalidateQueries({ queryKey: ["GET /api/cases/batches"] })
-      if (!rows.length) return toast("这个范围抽不出记录", { tone: "error" })
-      setOpenId(batch.id)
-      p.open(rows, 0, batch.name)
+      if (!batch.items.length) return toast("这个范围抽不出记录", { tone: "error" })
+      open(batch.id)
     } catch (e) {
       toast(errorText(e, "抽样失败"), { tone: "error" })
     } finally {
@@ -271,10 +281,10 @@ export const BatchesPanel = ({ p, initial }: { p: Page; initial: string | null }
       {batches.length ? (
         <div className="cx-blist">
           {batches.map((b) => {
-            const rs = b.id === openId ? rows : null
+            const rs = b.id === openId && batch ? records.rows : null
             const n = rs ? rs.filter((r) => p.L.processed(r) === "done").length : b.processed ?? b.reviewed ?? 0
             return (
-              <div key={b.id} className={cx("cx-b", b.id === openId && "on")} onClick={() => setOpenId(b.id === openId ? null : b.id)}>
+              <div key={b.id} className={cx("cx-b", b.id === openId && "on")} onClick={() => open(b.id === openId ? null : b.id)}>
                 <div className="cx-b-th">
                   {(rs ?? []).slice(0, 4).map((r) => (
                     <Pic key={caseKey(r)} m={r.last.outputs[0] ?? r.first.inputs[0]} peek={false} />
@@ -298,14 +308,16 @@ export const BatchesPanel = ({ p, initial }: { p: Page; initial: string | null }
                   icon="eye"
                   onClick={(e) => {
                     e.stopPropagation()
-                    if (!rs) return setOpenId(b.id)
-                    const first = rs.findIndex((r) => p.L.processed(r) !== "done")
-                    p.open(rs, Math.max(0, first), b.name)
+                    open(b.id, true)
                   }}
                 >
                   {n < b.items.length ? "继续" : "再看"}
                 </Button>
-                <Menu width={140} trigger={({ toggle, ref }) => <IconButton ref={ref as never} size="sm" icon="more" label="更多" onClick={(e) => (e.stopPropagation(), toggle())} />} items={[{ key: "del", label: "删除这批", icon: "trash", danger: true, onSelect: () => void deleteBatch(b as CaseBatch).then(() => qc.invalidateQueries({ queryKey: ["GET /api/cases/batches"] })) }]} />
+                <Menu width={140} trigger={({ toggle, ref }) => <IconButton ref={ref as never} size="sm" icon="more" label="更多" onClick={(e) => (e.stopPropagation(), toggle())} />} items={[{ key: "del", label: "删除这批", icon: "trash", danger: true, onSelect: async () => {
+                  if (!await deleteBatch(b.id)) return
+                  setActive((current) => current?.id === b.id ? null : current)
+                  void qc.invalidateQueries({ queryKey: ["GET /api/cases/batches"] })
+                } }]} />
               </div>
             )
           })}
@@ -313,32 +325,15 @@ export const BatchesPanel = ({ p, initial }: { p: Page; initial: string | null }
       ) : (
         <Empty icon="sparkle" title="还没有抽过" compact />
       )}
-      {opened && rows && (
+      {active && (
         <div className="cx-bdetail">
-          <div className="cx-sum-h">{opened.name}</div>
-          <MiniGrid rows={rows} p={p} title={opened.name} />
+          {batchTitle && <div className="cx-sum-h">{batchTitle}</div>}
+          {renderRecords(active.id, batchTitle ?? "抽样", records, active)}
         </div>
       )}
     </div>
   )
 }
-
-const MiniGrid = ({ rows, p, title }: { rows: Row[]; p: Page; title: string }) => (
-  <div className="rv-mini">
-    {rows.map((r, i) => {
-      const eff = p.L.review(r)?.effectiveTags ?? []
-      return (
-        <button key={caseKey(r)} className={cx("rv-mini-i", r.outcome, eff.length > 0 && "done")} onClick={() => p.open(rows, i, title)}>
-          <Pic m={r.last.outputs[0] ?? r.first.inputs[0]} peek={false} />
-          <span className="rv-mini-b">
-            <span className="ellipsis">{r.enterprise.name}</span>
-            {eff.length > 0 ? <span className="rv-mini-t ellipsis">{eff.map((id) => p.shared.tagMap.get(id)?.label).filter(Boolean).join("、")}</span> : <span className="faint">没看</span>}
-          </span>
-        </button>
-      )
-    })}
-  </div>
-)
 
 export const LibraryStatsView = ({ p, filters, setFilters }: { p: Page; filters: CaseFilters; setFilters: (f: CaseFilters) => void }) => {
   const { stats, loading } = useLibraryStats(p.line, p.unit, filters, p.legacy, p.ready, p.tags.filter((t) => !t.id.startsWith("pending:")), p.L, p.week)

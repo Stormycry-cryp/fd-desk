@@ -211,6 +211,7 @@ export const useTagOps = (L: Lookup) => {
     if (refreshTimer) clearTimeout(refreshTimer)
     refreshTimer = setTimeout(() => {
       qc.invalidateQueries({ queryKey: ["GET /api/cases/batches"] })
+      qc.invalidateQueries({ queryKey: ["GET /api/cases/batches/:id"] })
       qc.invalidateQueries({ queryKey: ["cases-library"] })
     }, 1200)
   }
@@ -289,6 +290,7 @@ export const usePoolOps = (line: Line, remote: boolean) => {
   const sync = () => {
     qc.invalidateQueries({ queryKey: ["GET /api/cases/pool"] })
     qc.invalidateQueries({ queryKey: ["GET /api/cases"] })
+    qc.invalidateQueries({ queryKey: ["GET /api/cases/batches/:id"] })
   }
   return {
     toggle: async (rows: Row[], on: boolean) => {
@@ -397,22 +399,33 @@ export const useBatches = (line: Line, ready: boolean) => {
 }
 
 export const useBatchRows = (id: string | null) => {
-  const q = useQuery({ queryKey: ["GET /api/cases/batches/:id", id], enabled: !!id, queryFn: async () => (await request<CaseBatch & { rows: Row[] }>("GET /api/cases/batches/:id", { params: { id: id! } })).rows.map(normRow) })
-  return q.data ?? null
+  const q = useQuery({
+    queryKey: ["GET /api/cases/batches/:id", id],
+    enabled: !!id,
+    retry,
+    queryFn: async () => {
+      const batch = await request<CaseBatch & { rows: Row[] }>("GET /api/cases/batches/:id", { params: { id: id! } })
+      return { ...batch, rows: batch.rows.map(normRow) }
+    },
+  })
+  return {
+    batch: q.data,
+    records: { rows: q.data?.rows ?? [], loading: q.isLoading, error: q.error, retry: () => q.refetch() },
+  }
 }
 
 export const createBatch = async (o: { line: Line; from: string; to: string; unit: CaseUnit; filters: CaseFilters; legacy: boolean; strategy: CaseBatch["strategy"]; size: number; perGroup: number; name: string; skip: boolean }) => {
   const fq = Object.fromEntries(Object.entries(filtersToQuery(o.filters, o.legacy)).filter(([, v]) => v != null).map(([k, v]) => [k, String(v)]))
-  const b = await request<CaseBatch>("POST /api/cases/batches", { body: { line: o.line, from: o.from, to: o.to, unit: o.unit, filters: fq, strategy: o.strategy, size: o.size, perGroup: o.perGroup, seed: Math.floor(Math.random() * 1e9), name: o.name, skipProcessed: o.skip, skipRated: o.skip } })
-  const full = await request<CaseBatch & { rows: Row[] }>("GET /api/cases/batches/:id", { params: { id: b.id } })
-  return { batch: full as CaseBatch, rows: full.rows.map(normRow) }
+  return request<CaseBatch>("POST /api/cases/batches", { body: { line: o.line, from: o.from, to: o.to, unit: o.unit, filters: fq, strategy: o.strategy, size: o.size, perGroup: o.perGroup, seed: Math.floor(Math.random() * 1e9), name: o.name, skipProcessed: o.skip, skipRated: o.skip } })
 }
 
-export const deleteBatch = async (b: CaseBatch) => {
+export const deleteBatch = async (id: string) => {
   try {
-    await request("DELETE /api/cases/batches/:id", { params: { id: b.id } })
+    await request("DELETE /api/cases/batches/:id", { params: { id } })
+    return true
   } catch (e) {
     toast(errorText(e), { tone: "error" })
+    return false
   }
 }
 
