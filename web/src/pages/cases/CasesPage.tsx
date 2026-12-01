@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import type { ReactNode } from "react"
 import type { Line } from "@spec/contract"
 import { useCtx } from "../../lib/ctx"
 import { levelName, levelOrder, lineName, movementName, patternName } from "../../lib/labels"
@@ -78,7 +79,8 @@ const CasesBody = ({ line, week, init }: { line: Line; week: string | null; init
   const [lf, setLf] = useState<CaseFilters>(emptyFilters)
   const [sel, setSel] = useState<Map<string, Row>>(new Map())
   const [view, setView] = useState<{ rows: Row[]; i: number; title?: string; step: number | null } | null>(null)
-  useEffect(() => setSel(new Map()), [unit, week, tab])
+  const clearSelection = useCallback(() => setSel(new Map()), [])
+  useEffect(clearSelection, [clearSelection, unit, week, tab])
   useEffect(() => {
     if (init.ents.length || init.outcome.length) navigate({ ents: [], outcome: [] }, { replace: true })
   }, [])
@@ -182,7 +184,27 @@ const CasesBody = ({ line, week, init }: { line: Line; week: string | null; init
         {tab === "list" && <ListView key={`w-${unit}`} p={page} scope="week" filters={f} setFilters={setF} sel={sel} select={select} setSel={setSel} opsRef={opsRef} />}
         {tab === "library" && <ListView key={`l-${unit}`} p={page} scope="library" filters={lf} setFilters={setLf} sel={sel} select={select} setSel={setSel} opsRef={opsRef} />}
         {tab === "pool" && <PoolPanel p={page} />}
-        {tab === "batches" && <BatchesPanel p={page} initial={init.batch} />}
+        {tab === "batches" && (
+          <BatchesPanel
+            p={page}
+            initial={init.batch}
+            onBatchChange={clearSelection}
+            renderRecords={(id, title, records, focusRequest) => (
+              <RecordList
+                key={id}
+                p={page}
+                selection={{ sel, select, setSel }}
+                opsRef={opsRef}
+                records={records}
+                title={title}
+                focusRequest={focusRequest}
+                count={`${num(records.rows.length)} 条`}
+                showProgress
+                empty={<Empty icon="layers" title="这批没有记录" />}
+              />
+            )}
+          />
+        )}
         {tab === "analyses" && <AnalysesPanel p={page} list={analyses} />}
         {sel.size > 0 && (
           <div className="cx-selbar">
@@ -204,7 +226,7 @@ const CasesBody = ({ line, week, init }: { line: Line; week: string | null; init
             </Button>
             <span className="sep" />
             <AnalyzeButton p={page} rows={selRows} onDone={() => (setSel(new Map()), setTab("analyses"))} />
-            <Button size="sm" icon="download" onClick={() => exportCases({ line, week, unit, rows: selRows, filters: f, legacy: probe.legacy, scope: tab === "library" ? "library" : "week", tags })}>
+            <Button size="sm" icon="download" onClick={() => exportCases({ line, week, unit: selRows[0]?.unit ?? unit, rows: selRows, filters: f, legacy: probe.legacy, scope: tab === "library" ? "library" : "week", tags })}>
               导出
             </Button>
             <Button size="sm" variant="primary" icon="eye" onClick={() => open(selRows, 0, "已选")}>
@@ -219,22 +241,37 @@ const CasesBody = ({ line, week, init }: { line: Line; week: string | null; init
   )
 }
 
-const ListView = ({ p, scope, filters: f, setFilters: setF, sel, select, setSel, opsRef }: { p: Page; scope: "week" | "library"; filters: CaseFilters; setFilters: (f: CaseFilters) => void; sel: Map<string, Row>; select: (r: Row) => void; setSel: (fn: (s: Map<string, Row>) => Map<string, Row>) => void; opsRef: React.MutableRefObject<Ops> }) => {
-  S.useStore()
+type Selection = {
+  sel: Map<string, Row>
+  select: (r: Row) => void
+  setSel: (fn: (s: Map<string, Row>) => Map<string, Row>) => void
+}
+
+type ListData = Pick<CaseList, "rows" | "loading" | "error" | "retry">
+
+const RecordList = ({ p, selection: { sel, select, setSel }, opsRef, records, pagination, count, hide, showProgress, title, focusRequest, empty, actions }: {
+  p: Page
+  selection: Selection
+  opsRef: React.MutableRefObject<Ops>
+  records: ListData
+  pagination?: Pick<CaseList, "more" | "fetching" | "loadMore">
+  count: string
+  hide?: boolean
+  showProgress?: boolean
+  title?: string
+  focusRequest?: { pending: boolean }
+  empty: ReactNode
+  actions?: ReactNode
+}) => {
+  const version = S.useStore()
   const prefs = S.pref()
-  const hide = scope === "week" && prefs.hide
-  const [sort, setSort] = useState<CaseSort>(scope === "library" ? "processed" : "bad_first")
-  const [more, setMore] = useState(false)
   const [focusKey, setFocusKey] = useState<string | null>(null)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [targets, setTargets] = useState<Map<string, number>>(new Map())
   const [searchKey, setSearchKey] = useState<string | null>(null)
   const registry = useRef(new Map<string, Step[] | null>())
   const kbd = useRef(0)
-  const list = useCaseList({ line: p.line, week: p.week, unit: p.unit, filters: f, sort, scope, legacy: p.legacy, ready: p.ready, hide, tags: p.tags, L: p.L })
-  const rows = list.rows
-  const set = <K extends keyof CaseFilters>(k: K, v: CaseFilters[K]) => setF({ ...f, [k]: v })
-  const version = S.useStore()
+  const { rows, loading, error, retry } = records
   const idx = rows.findIndex((r) => caseKey(r) === focusKey)
   const st = useRef({ rows, idx, focusKey, expanded, targets })
   st.current = { rows, idx, focusKey, expanded, targets }
@@ -244,8 +281,17 @@ const ListView = ({ p, scope, filters: f, setFilters: setF, sel, select, setSel,
     kbd.current = Date.now()
     setFocusKey(caseKey(r))
     if (scroll) requestAnimationFrame(() => document.querySelector(`[data-key="${caseKey(r)}"]`)?.scrollIntoView({ block: "nearest", behavior: "smooth" }))
-    if (i >= st.current.rows.length - 4 && list.more) list.loadMore()
+    if (i >= st.current.rows.length - 4 && pagination?.more) pagination.loadMore()
   }
+  const start = useRef(focusAt)
+  start.current = focusAt
+  const pendingIndex = focusRequest?.pending ? rows.findIndex((r) => p.L.processed(r) !== "done") : 0
+  const handledFocus = useRef<typeof focusRequest>(undefined)
+  useEffect(() => {
+    if (!focusRequest || handledFocus.current === focusRequest || !rows.length) return
+    handledFocus.current = focusRequest
+    start.current(pendingIndex)
+  }, [focusRequest, rows.length, pendingIndex])
   const stepOf = (r: Row): Step | null => {
     const k = caseKey(r)
     const i = st.current.targets.get(k)
@@ -266,7 +312,7 @@ const ListView = ({ p, scope, filters: f, setFilters: setF, sel, select, setSel,
   actRef.current = {
     open: (r, step) => {
       const i = st.current.rows.findIndex((x) => caseKey(x) === caseKey(r))
-      p.open(st.current.rows, Math.max(0, i), undefined, step)
+      p.open(st.current.rows, Math.max(0, i), title, step)
     },
     focus: (r) => {
       if (Date.now() - kbd.current < 400) return
@@ -311,6 +357,7 @@ const ListView = ({ p, scope, filters: f, setFilters: setF, sel, select, setSel,
   }, [])
   useKey(
     (e) => {
+      if (!st.current.rows.length && hide === undefined) return
       if (e.metaKey || e.ctrlKey || e.altKey) return
       if (document.querySelector(".cxv, .pop, .modal-scrim, .drawer")) return
       const el = e.target as HTMLElement
@@ -319,7 +366,7 @@ const ListView = ({ p, scope, filters: f, setFilters: setF, sel, select, setSel,
       const cur = st.current.rows[st.current.idx] ?? null
       if (k === "j" || k === "ArrowDown") return e.preventDefault(), focusAt(st.current.idx < 0 ? 0 : st.current.idx + 1)
       if (k === "k" || k === "ArrowUp") return e.preventDefault(), focusAt(st.current.idx - 1)
-      if (k === "h" || k === "H") return scope === "week" && S.setPref({ hide: !S.pref().hide })
+      if (k === "h" || k === "H") return hide !== undefined && S.setPref({ hide: !S.pref().hide })
       if (!cur) return
       const ck = caseKey(cur)
       const ex = st.current.expanded.has(ck)
@@ -353,22 +400,122 @@ const ListView = ({ p, scope, filters: f, setFilters: setF, sel, select, setSel,
       }
       if (k === "Escape") setFocusKey(null)
     },
-    [p.shared, scope, hide, list.more],
+    [p.shared, hide, pagination?.more],
   )
+  const sentinel = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = sentinel.current
+    if (!el || !pagination?.more) return
+    const io = new IntersectionObserver((es) => es[0].isIntersecting && !pagination.fetching && pagination.loadMore(), { rootMargin: "900px" })
+    io.observe(el)
+    return () => io.disconnect()
+  }, [pagination?.more, pagination?.fetching, rows.length])
+  const allSel = rows.length > 0 && rows.every((r) => sel.has(caseKey(r)))
+  const doneN = rows.filter((r) => p.L.processed(r) === "done").length
+  return (
+    <>
+      <StickyBar className="cx-bar">
+        <Checkbox
+          checked={allSel}
+          mixed={rows.some((r) => sel.has(caseKey(r))) && !allSel}
+          onChange={(on) =>
+            setSel((s) => {
+              const n = new Map(s)
+              rows.forEach((r) => (on ? n.set(caseKey(r), r) : n.delete(caseKey(r))))
+              return n
+            })
+          }
+        />
+        <span className="faint num">{loading ? "加载中" : count}</span>
+        {!loading && rows.length > 0 && showProgress && (
+          <span className="rv-prog num">
+            <span className="track">
+              <i style={{ width: `${(doneN / rows.length) * 100}%` }} />
+            </span>
+            <b>{doneN}</b>/{rows.length} 已处理
+          </span>
+        )}
+        <span className="spacer" />
+        {hide !== undefined && (
+          <Tooltip content={<span>隐藏已处理 <Kbd keys={["H"]} /></span>}>
+            <span>
+              <Switch size="sm" checked={hide} onChange={(v) => S.setPref({ hide: v })}>
+                隐藏已处理
+              </Switch>
+            </span>
+          </Tooltip>
+        )}
+        <Tooltip content="打完标签自动跳到下一条">
+          <span>
+            <Switch size="sm" checked={prefs.auto} onChange={(v) => S.setPref({ auto: v })}>
+              自动下一条
+            </Switch>
+          </span>
+        </Tooltip>
+        {actions}
+      </StickyBar>
+      {loading ? (
+        <div className="rv-list">
+          {[0, 1, 2].map((i) => (
+            <CardSkeleton key={i} />
+          ))}
+        </div>
+      ) : error ? (
+        <ErrorState error={error} retry={retry} />
+      ) : rows.length ? (
+        <div className="rv-list">
+          {rows.map((r) => {
+            const k = caseKey(r)
+            const ex = expanded.has(k)
+            return (
+              <CaseCard
+                key={k}
+                r={r}
+                review={p.L.review(r)}
+                notes={p.L.notes(r)}
+                pool={p.L.inPool(r)}
+                processed={p.L.processed(r)}
+                focus={k === focusKey}
+                selected={sel.has(k)}
+                expanded={ex}
+                stepIdx={ex ? targets.get(k) ?? null : null}
+                searching={searchKey === k}
+                ver={ex ? version : 0}
+                act={act}
+              />
+            )
+          })}
+          {pagination?.more && (
+            <div ref={sentinel} className="cx-more-row">
+              <Button size="sm" variant="ghost" loading={pagination.fetching} onClick={pagination.loadMore}>
+                加载更多
+              </Button>
+            </div>
+          )}
+        </div>
+      ) : empty}
+      {focusKey && rows.length > 0 && <KeyHints shared={p.shared} expanded={expanded.has(focusKey)} />}
+    </>
+  )
+}
+
+const ListView = ({ p, scope, filters: f, setFilters: setF, sel, select, setSel, opsRef }: Selection & {
+  p: Page
+  scope: "week" | "library"
+  filters: CaseFilters
+  setFilters: (f: CaseFilters) => void
+  opsRef: React.MutableRefObject<Ops>
+}) => {
+  S.useStore()
+  const hide = scope === "week" && S.pref().hide
+  const [sort, setSort] = useState<CaseSort>(scope === "library" ? "processed" : "bad_first")
+  const [more, setMore] = useState(false)
+  const list = useCaseList({ line: p.line, week: p.week, unit: p.unit, filters: f, sort, scope, legacy: p.legacy, ready: p.ready, hide, tags: p.tags, L: p.L })
+  const set = <K extends keyof CaseFilters>(k: K, v: CaseFilters[K]) => setF({ ...f, [k]: v })
   const fc = list.facets
   const opts = (xs: { key: string; count: number }[] | undefined, name?: (k: string) => string) => (xs ?? []).map((x) => ({ value: x.key, label: name ? name(x.key) : x.key, count: x.count }))
   const active = JSON.stringify(f) !== JSON.stringify(emptyFilters)
   const secondary = f.result.length + f.pattern.length + f.model.length + f.mode.length + f.level.length + f.movement.length + f.steps.length
-  const sentinel = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    const el = sentinel.current
-    if (!el || !list.more) return
-    const io = new IntersectionObserver((es) => es[0].isIntersecting && !list.fetching && list.loadMore(), { rootMargin: "900px" })
-    io.observe(el)
-    return () => io.disconnect()
-  }, [list.more, list.fetching, rows.length])
-  const allSel = rows.length > 0 && rows.every((r) => sel.has(caseKey(r)))
-  const doneN = rows.filter((r) => p.L.processed(r) === "done").length
   return (
     <>
       {scope === "week" ? <Summary s={list.summary} f={f} set={set} loading={list.loading} /> : <LibraryStatsView p={p} filters={f} setFilters={setF} />}
@@ -410,105 +557,40 @@ const ListView = ({ p, scope, filters: f, setFilters: setF, sel, select, setSel,
           <FilterChip label="动向" multi value={f.movement} onChange={(v) => set("movement", v)} options={opts(fc?.movements, (k) => movementName[k as keyof typeof movementName] ?? k)} />
         </div>
       )}
-      <StickyBar className="cx-bar">
-        <Checkbox
-          checked={allSel}
-          mixed={rows.some((r) => sel.has(caseKey(r))) && !allSel}
-          onChange={(on) =>
-            setSel((s) => {
-              const n = new Map(s)
-              rows.forEach((r) => (on ? n.set(caseKey(r), r) : n.delete(caseKey(r))))
-              return n
-            })
-          }
-        />
-        <span className="faint num">{list.loading ? "加载中" : countText(list, rows.length, hide, p.legacy)}</span>
-        {!list.loading && rows.length > 0 && scope === "week" && (
-          <span className="rv-prog num">
-            <span className="track">
-              <i style={{ width: `${(doneN / rows.length) * 100}%` }} />
-            </span>
-            <b>{doneN}</b>/{rows.length} 已处理
-          </span>
-        )}
-        <span className="spacer" />
-        {scope === "week" && (
-          <Tooltip content={<span>隐藏已处理 <Kbd keys={["H"]} /></span>}>
-            <span>
-              <Switch size="sm" checked={hide} onChange={(v) => S.setPref({ hide: v })}>
-                隐藏已处理
-              </Switch>
-            </span>
-          </Tooltip>
-        )}
-        <Tooltip content="打完标签自动跳到下一条">
-          <span>
-            <Switch size="sm" checked={prefs.auto} onChange={(v) => S.setPref({ auto: v })}>
-              自动下一条
-            </Switch>
-          </span>
-        </Tooltip>
-        <Menu
-          width={160}
-          trigger={({ toggle: t, ref }) => (
-            <Button ref={ref as never} size="sm" variant="ghost" iconRight="chevDown" onClick={t}>
-              {sort === "processed" ? "最近处理" : sortName[sort]}
+      <RecordList
+        p={p}
+        selection={{ sel, select, setSel }}
+        opsRef={opsRef}
+        records={list}
+        pagination={list}
+        count={countText(list, list.rows.length, hide, p.legacy)}
+        hide={scope === "week" ? hide : undefined}
+        showProgress={scope === "week"}
+        empty={
+          <Empty
+            icon={scope === "library" ? "book" : "layers"}
+            title={scope === "library" ? (active ? "没有符合条件的案例" : "案例集还是空的") : hide && !active ? "这周的都处理完了" : active ? "没有符合条件的记录" : "这周没有记录"}
+            text={scope === "library" && !active ? "在「全部」里给记录打上标签，就会出现在这里" : undefined}
+            action={active ? <Button size="sm" onClick={() => setF(emptyFilters)}>清除筛选</Button> : hide ? <Button size="sm" onClick={() => S.setPref({ hide: false })}>显示已处理</Button> : undefined}
+          />
+        }
+        actions={
+          <>
+            <Menu
+              width={160}
+              trigger={({ toggle: t, ref }) => (
+                <Button ref={ref as never} size="sm" variant="ghost" iconRight="chevDown" onClick={t}>
+                  {sort === "processed" ? "最近处理" : sortName[sort]}
+                </Button>
+              )}
+              items={[...(scope === "library" ? (["processed"] as CaseSort[]) : []), ...(Object.keys(sortName) as CaseSort[])].map((k) => ({ key: k, label: k === "processed" ? "最近处理" : sortName[k as keyof typeof sortName], icon: k === sort ? ("check" as const) : undefined, onSelect: () => setSort(k) }))}
+            />
+            <Button size="sm" variant="ghost" icon="download" onClick={() => exportCases({ line: p.line, week: p.week, unit: p.unit, rows: null, filters: f, legacy: p.legacy, scope, tags: p.tags })}>
+              导出
             </Button>
-          )}
-          items={[...(scope === "library" ? (["processed"] as CaseSort[]) : []), ...(Object.keys(sortName) as CaseSort[])].map((k) => ({ key: k, label: k === "processed" ? "最近处理" : sortName[k as keyof typeof sortName], icon: k === sort ? ("check" as const) : undefined, onSelect: () => setSort(k) }))}
-        />
-        <Button size="sm" variant="ghost" icon="download" onClick={() => exportCases({ line: p.line, week: p.week, unit: p.unit, rows: null, filters: f, legacy: p.legacy, scope, tags: p.tags })}>
-          导出
-        </Button>
-      </StickyBar>
-      {list.loading ? (
-        <div className="rv-list">
-          {[0, 1, 2].map((i) => (
-            <CardSkeleton key={i} />
-          ))}
-        </div>
-      ) : list.error ? (
-        <ErrorState error={list.error} retry={list.retry} />
-      ) : rows.length ? (
-        <div className="rv-list">
-          {rows.map((r) => {
-            const k = caseKey(r)
-            const ex = expanded.has(k)
-            return (
-              <CaseCard
-                key={k}
-                r={r}
-                review={p.L.review(r)}
-                notes={p.L.notes(r)}
-                pool={p.L.inPool(r)}
-                processed={p.L.processed(r)}
-                focus={k === focusKey}
-                selected={sel.has(k)}
-                expanded={ex}
-                stepIdx={ex ? targets.get(k) ?? null : null}
-                searching={searchKey === k}
-                ver={ex ? version : 0}
-                act={act}
-              />
-            )
-          })}
-          {list.more && (
-            <div ref={sentinel} className="cx-more-row">
-              <Button size="sm" variant="ghost" loading={list.fetching} onClick={list.loadMore}>
-                加载更多
-              </Button>
-            </div>
-          )}
-        </div>
-      ) : (
-        <Empty
-          icon={scope === "library" ? "book" : "layers"}
-          title={scope === "library" ? (active ? "没有符合条件的案例" : "案例集还是空的") : hide && !active ? "这周的都处理完了" : active ? "没有符合条件的记录" : "这周没有记录"}
-          text={scope === "library" && !active ? "在「全部」里给记录打上标签，就会出现在这里" : undefined}
-          action={active ? <Button size="sm" onClick={() => setF(emptyFilters)}>清除筛选</Button> : hide ? <Button size="sm" onClick={() => S.setPref({ hide: false })}>显示已处理</Button> : undefined}
-        />
-      )}
-      {focusKey && rows.length > 0 && <KeyHints shared={p.shared} expanded={expanded.has(focusKey)} />}
+          </>
+        }
+      />
     </>
   )
 }

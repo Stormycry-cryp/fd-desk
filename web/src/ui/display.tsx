@@ -227,7 +227,27 @@ export const Stepper = <T extends string>({ steps, value, onChange, labels }: { 
 
 export const copyText = async (text: string, what = "已复制") => {
   try {
-    await navigator.clipboard.writeText(text)
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(text)
+    } else {
+      const focused = document.activeElement
+      const field = document.createElement("textarea")
+      field.value = text
+      field.readOnly = true
+      field.tabIndex = -1
+      field.style.position = "fixed"
+      field.style.opacity = "0"
+      field.style.inset = "0 auto auto 0"
+      document.body.append(field)
+      try {
+        field.focus({ preventScroll: true })
+        field.select()
+        if (!document.execCommand("copy")) throw new Error("复制失败")
+      } finally {
+        field.remove()
+        if (focused instanceof HTMLElement) focused.focus({ preventScroll: true })
+      }
+    }
     toast(what, { tone: "ok", ms: 1800 })
   } catch {
     toast("复制失败", { tone: "error" })

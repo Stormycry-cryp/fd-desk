@@ -342,7 +342,7 @@ class Cases:
         notes = self.annotations(fact)
         first, last = self.step(fact.indices[0], 0), self.step(fact.indices[-1], len(fact.indices) - 1)
         failure = next((self.index.rows[index].failure for index in reversed(fact.indices) if self.index.rows[index].failure), None)
-        result = {"id": fact.id, "unit": fact.unit, "line": fact.line,
+        result = {"id": fact.id, "sourceId": first_task["sourceId"], "unit": fact.unit, "line": fact.line,
                   "enterprise": {**ref(enterprise), "level": status.get("level"), "movement": status.get("movement")},
                   "user": first_task["user"], "outcome": fact.outcome, "startedAt": fact.started, "endedAt": fact.ended,
                   "stepCount": len(fact.indices), "downloadedAt": fact.downloaded_at, "intent": fact.intent, "mode": fact.mode, "model": fact.model,

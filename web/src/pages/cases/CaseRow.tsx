@@ -2,7 +2,8 @@ import { memo, useEffect, useState } from "react"
 import type { Media } from "@spec/contract"
 import { levelName, movementName, patternName } from "../../lib/labels"
 import { time } from "../../lib/format"
-import { Checkbox, cx } from "../../ui/controls"
+import { Button, Checkbox, cx } from "../../ui/controls"
+import { copyText } from "../../ui/display"
 import { Peek, warm } from "../../ui/peek"
 import { Icon } from "../../ui/icons"
 import { Tooltip } from "../../ui/overlays"
@@ -99,20 +100,21 @@ export const CaseCard = memo(function CaseCard({ r, review, notes, pool, process
   const full = detail.data ?? r
   const steps: Step[] | null = r.unit === "chain" && r.stepCount > 1 ? full.steps ?? null : null
   const key = `${r.unit}:${r.id}`
+  const step = expanded && steps && stepIdx != null ? steps[stepIdx] ?? null : null
+  const displayed = step ?? full.last
   useEffect(() => {
     act.register(key, expanded ? steps : null)
   }, [expanded, steps, key])
   useEffect(() => {
     if (focus) {
-      warm(r.last.outputs[0])
-      r.first.inputs.slice(0, 2).forEach(warm)
+      warm(displayed.outputs[0])
+      displayed.inputs.slice(0, 2).forEach(warm)
     }
-  }, [focus])
+  }, [focus, displayed])
   void ver
-  const step = expanded && steps && stepIdx != null ? steps[stepIdx] ?? null : null
   const rv = step ? act.stepReview(full, step) : review
-  const out = r.last.outputs[0] ?? null
-  const changed = r.stepCount > 1 && r.last.prompt && r.last.prompt !== r.first.prompt
+  const out = displayed.outputs[0] ?? null
+  const changed = !step && r.stepCount > 1 && r.last.prompt && r.last.prompt !== r.first.prompt
   const blocks = step ? [blockOf(full, step)] : [blockOf(full, null), ...(full.steps ?? []).map((s) => `record:${s.rowKey}`)]
   const list = notesForBlocks(sh, blocks)
   const ent = r.enterprise
@@ -131,20 +133,20 @@ export const CaseCard = memo(function CaseCard({ r, review, notes, pool, process
             </Tooltip>
           )}
         </div>
-        <Inputs ins={r.first.inputs} onOpen={() => act.open(r, null)} />
+        <Inputs key={displayed.rowKey} ins={displayed.inputs} onOpen={() => act.open(r, step?.index ?? null)} />
         <Icon name="arrowRight" size="xs" className="rv-arrow" />
-        <div className={cx("rv-res", r.last.result)} onClick={(e) => (e.stopPropagation(), act.open(r, null))}>
-          <Peek media={out} label="结果">
+        <div className={cx("rv-res", displayed.result)} onClick={(e) => (e.stopPropagation(), act.open(r, step?.index ?? null))}>
+          <Peek key={displayed.rowKey} media={out} label="结果">
             <Pic m={out} peek={false} />
           </Peek>
-          {r.stepCount > 1 && <span className="rv-res-n num">{r.stepCount} 步</span>}
-          {!out && <span className="rv-res-x">{resultName[r.last.result]}</span>}
+          {r.stepCount > 1 && <span className="rv-res-n num">{step ? `第 ${step.index + 1} 步` : `${r.stepCount} 步`}</span>}
+          {!out && <span className="rv-res-x">{resultName[displayed.result]}</span>}
           <span className="rv-zoom">
             <Icon name="expand" size="xs" />
           </span>
         </div>
         <div className="rv-body">
-          <div className="rv-p">{r.first.prompt || <span className="faint">没有提示词</span>}</div>
+          <div className="rv-p">{(step?.prompt ?? r.first.prompt) || <span className="faint">没有提示词</span>}</div>
           {changed && (
             <div className="rv-p2">
               <span className="k">最后</span>
@@ -168,6 +170,14 @@ export const CaseCard = memo(function CaseCard({ r, review, notes, pool, process
               </span>
             )}
             <span className="faint num">{time(r.startedAt)}</span>
+          </div>
+          <div className="rv-actions" onClick={(e) => e.stopPropagation()}>
+            <Button size="xs" icon="external" disabled={!r.fdUrl} title={r.fdUrl ? "在新标签页打开 FD" : "该记录暂无 FD 链接"} onClick={() => window.open(r.fdUrl!, "_blank", "noopener")}>
+              跳转到FD
+            </Button>
+            <Button size="xs" icon="copy" disabled={!r.sourceId} onClick={() => copyText(r.sourceId, "ID已复制")}>
+              复制ID
+            </Button>
           </div>
           {r.unit === "chain" && r.stepCount > 1 && (
             <button className={cx("rv-expand", expanded && "on")} onClick={(e) => (e.stopPropagation(), act.expand(r))}>
