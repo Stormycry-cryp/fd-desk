@@ -1,5 +1,5 @@
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime
 from statistics import median
 
@@ -20,6 +20,7 @@ def calculate(engine, enterprise):
     trends = {line: next((item["kind"] for item in calculate_trends(engine, line, current) if item["enterpriseId"] == enterprise), None) for line in ("inspiration", "video")}
     coverage_weeks = sorted({week_key(row["day"]) for row in engine.coverage_rows if week_key(row["day"]) < current}, reverse=True)
     unresolved_chains = []
+    stuck_keys = set(selected.loc[list(engine.stuck_tails & set(selected.index)), "row_key"])
     for key in selected.chain_id.dropna().unique():
         indices = engine.chains[key]
         if len(indices) >= 3:
@@ -38,7 +39,9 @@ def calculate(engine, enterprise):
         recent_rows = [row for row in rows if row["week"] in recent]
         count = len(rows)
         hours = [[0] * 24 for _ in range(7)]
+        by_week = defaultdict(list)
         for row in rows:
+            by_week[row["week"]].append(row)
             instant = datetime.fromisoformat(row["created_at"])
             instant = instant.replace(tzinfo=ZONE) if instant.tzinfo is None else instant.astimezone(ZONE)
             hours[instant.weekday()][instant.hour] += 1
@@ -46,13 +49,15 @@ def calculate(engine, enterprise):
         prime = max(range(24), key=lambda hour: sum(hourly[(hour + step) % 24] for step in range(4)))
         first = week_key(rows[0]["created_at"])
         weeks = []
+        stable = Counter()
         week = first
         while week <= current:
-            part = [row for row in rows if row["week"] == week]
-            lines = ("inspiration", "video") if scope == "all" else (scope,)
+            part = by_week.get(week, ())
             complete = all(engine.coverage(line, week)["complete"] for line in lines)
-            levels = [engine.week_point(line, week, enterprise)["level"] for line in lines]
-            level = next((tier for tier in ("heavy", "medium", "burst", "light", "trial") if tier in levels), None)
+            levels = {line: engine.week_point(line, week, enterprise)["level"] for line in lines}
+            if week < current:
+                stable.update(line for line, level in levels.items() if level in ("heavy", "medium"))
+            level = next((tier for tier in ("heavy", "medium", "burst", "light", "trial") if tier in levels.values()), None)
             weeks.append({"week": week, "complete": complete, "tasks": len(part), "points": sum(int(row.get("points") or 0) for row in part), "activeDays": len({row["day"] for row in part}), "downloadRate": sum(bool(row.get("downloaded")) for row in part) / len(part) if part else None, "level": level})
             week = shift_week(week, 1)
         complete_weeks = [item for item in weeks if item["complete"] and item["week"] < current]
@@ -73,10 +78,6 @@ def calculate(engine, enterprise):
                     gaps.append(index - last_active - 1)
                 last_active = index
         rhythm = "continuous" if complete_weeks and active_count / len(complete_weeks) >= .75 else "batch" if gaps else "occasional"
-        stable = []
-        for line in ("inspiration", "video") if scope == "all" else (scope,):
-            stable.append(sum(engine.week_point(line, item["week"], enterprise)["level"] in ("heavy", "medium") for item in weeks if item["week"] < current))
-
         def groups(key):
             result = {}
             for row in rows:
@@ -95,11 +96,10 @@ def calculate(engine, enterprise):
             return [{"key": name, "share": len(part) / count} for name, part in groups(key)]
         image_counts = Counter(len(row.get("inputs") or []) for row in rows)
         quick = [row for row in rows if row["line"] == "inspiration" and row.get("mode") != "灵感成款-Agent"]
-        stuck_keys = set(selected.loc[list(engine.stuck_tails & set(selected.index)), "row_key"])
         unresolved = sum(week in recent and (scope == "all" or line == scope) for line, week in unresolved_chains)
         failures = Counter((row.get("failure") or {}).get("category", "other") for row in rows if row.get("failed"))
         members = [{"id": digest(name, 10), "name": part[-1].get("user_name") or "", "phone": name, "tasks": len(part), "downloadRate": rate(part), "lastActiveAt": part[-1]["created_at"]} for name, part in groups(lambda row: row.get("user_phone"))]
-        return {"scope": scope, "totals": {"tasks": count, "recentTasks": len(recent_rows), "points": sum(int(row.get("points") or 0) for row in rows), "recentPoints": sum(int(row.get("points") or 0) for row in recent_rows), "downloadRate": rate(rows), "recentDownloadRate": rate(recent_rows), "activeWeeks": len({row["week"] for row in rows}), "stableWeeks": max(stable, default=0), "firstSeenAt": rows[0]["created_at"], "lastActiveAt": rows[-1]["created_at"]}, "weekly": weeks, "hours": hours, "primeHours": {"from": prime, "to": (prime + 4) % 24}, "weekendShare": sum(map(sum, hours[5:])) / count, "scenes": scenes, "intents": intents, "models": models, "inputs": {"imageCounts": [{"count": key, "share": value / count} for key, value in sorted(image_counts.items())], "promptLengthMedian": median(len(row.get("prompt") or "") for row in rows), "ratios": distribution(lambda row: (row.get("config") or {}).get("ratio") or (row.get("config") or {}).get("videoRatio") or (row.get("config") or {}).get("aspectRatio")), "resolutions": distribution(lambda row: (row.get("config") or {}).get("resolution") or (row.get("config") or {}).get("videoResolution"))}, "quality": {"stuckShare": sum(row.get("row_key") in stuck_keys for row in quick) / len(quick) if quick else None, "batchShare": sum(row.get("pattern") == "batch" for row in quick) / len(quick) if quick else None, "failed": sum(failures.values()), "failures": [{"category": key, "count": value} for key, value in sorted(failures.items())], "unresolvedChains": unresolved}, "rhythm": {"kind": rhythm, "batchGapWeeks": median(gaps) if gaps else None, "currentGapWeeks": current_gap}, "members": members}
+        return {"scope": scope, "totals": {"tasks": count, "recentTasks": len(recent_rows), "points": sum(int(row.get("points") or 0) for row in rows), "recentPoints": sum(int(row.get("points") or 0) for row in recent_rows), "downloadRate": rate(rows), "recentDownloadRate": rate(recent_rows), "activeWeeks": len(by_week), "stableWeeks": max(stable.values(), default=0), "firstSeenAt": rows[0]["created_at"], "lastActiveAt": rows[-1]["created_at"]}, "weekly": weeks, "hours": hours, "primeHours": {"from": prime, "to": (prime + 4) % 24}, "weekendShare": sum(map(sum, hours[5:])) / count, "scenes": scenes, "intents": intents, "models": models, "inputs": {"imageCounts": [{"count": key, "share": value / count} for key, value in sorted(image_counts.items())], "promptLengthMedian": median(len(row.get("prompt") or "") for row in rows), "ratios": distribution(lambda row: (row.get("config") or {}).get("ratio") or (row.get("config") or {}).get("videoRatio") or (row.get("config") or {}).get("aspectRatio")), "resolutions": distribution(lambda row: (row.get("config") or {}).get("resolution") or (row.get("config") or {}).get("videoResolution"))}, "quality": {"stuckShare": sum(row.get("row_key") in stuck_keys for row in quick) / len(quick) if quick else None, "batchShare": sum(row.get("pattern") == "batch" for row in quick) / len(quick) if quick else None, "failed": sum(failures.values()), "failures": [{"category": key, "count": value} for key, value in sorted(failures.items())], "unresolvedChains": unresolved}, "rhythm": {"kind": rhythm, "batchGapWeeks": median(gaps) if gaps else None, "currentGapWeeks": current_gap}, "members": members}
     result = {scope: build(scope) for scope in ("all", "inspiration", "video")}
     for scope, facts in result.items():
         if facts:

@@ -17,10 +17,15 @@ class Repo:
                 CREATE INDEX IF NOT EXISTS rework_enterprise ON rework_objects(kind,enterprise_id);
                 CREATE INDEX IF NOT EXISTS rework_job_signature ON rework_objects(json_extract(value,'$.signature'),state) WHERE kind='job';
                 CREATE INDEX IF NOT EXISTS rework_job_date ON rework_objects(substr(json_extract(value,'$.job.createdAt'),1,10)) WHERE kind='job';
+                CREATE INDEX IF NOT EXISTS rework_job_retry_at ON rework_objects(json_extract(value,'$.job.nextAttemptAt'))
+                    WHERE kind='job' AND state='queued' AND json_extract(value,'$.batchId') IS NULL;
+                CREATE INDEX IF NOT EXISTS rework_pipeline_started ON rework_objects(json_extract(value,'$.startedAt') DESC) WHERE kind='pipeline';
+                CREATE INDEX IF NOT EXISTS rework_pipeline_unfinished ON rework_objects(id)
+                    WHERE kind='pipeline' AND json_extract(value,'$.finishedAt') IS NULL;
             """)
             for action in ("INSERT", "UPDATE", "DELETE"):
                 record = "old" if action == "DELETE" else "new"
-                condition = f"{record}.kind NOT IN ('job','pipeline')"
+                condition = f"{record}.kind NOT IN ('job','pipeline','pipeline_analysis')"
                 if action == "INSERT":
                     condition += " OR new.kind='job'"
                 elif action == "UPDATE":

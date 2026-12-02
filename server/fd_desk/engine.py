@@ -11,6 +11,7 @@ from rapidfuzz import fuzz
 from .accounts import Accounts, is_low
 from .case_index import CaseIndex
 from .core import ROOT, digest, ratio, read_spec, shift_week, week_key
+from .movement_facts import MovementFacts
 from .similarity import PromptMatcher
 from .trends import calculate as calculate_trends
 
@@ -47,6 +48,7 @@ class Engine:
         self.group_cache = {}
         self.cluster_cache = {}
         self.cluster_stats_cache = {}
+        self.movement_facts = MovementFacts(self)
 
     def refresh(self):
         revisions = self.store.revisions()

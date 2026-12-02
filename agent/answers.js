@@ -1,6 +1,6 @@
 import { parse } from "partial-json";
 
-const pages = new Set(["week", "customers", "enterprise", "templates", "playground", "followups", "analysis", "data", "export", "report"]);
+const pages = new Set(["week", "customers", "enterprise", "templates", "playground", "followups", "analysis", "data", "export", "report", "cases"]);
 const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
 const nullableString = value => value === null || typeof value === "string";
 const finite = value => typeof value === "number" && Number.isFinite(value);

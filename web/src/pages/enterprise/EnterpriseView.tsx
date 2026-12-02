@@ -59,7 +59,7 @@ const NO_ANN: Annotation[] = []
 export const EnterpriseView = ({ id, page }: { id: string; page?: boolean }) => {
   const { line: ctxLine, week, route } = useCtx()
   const q = useEnterprise(id, week)
-  const pq = useProfile(id)
+  const pq = useProfile(id, week)
   const anns = useAnnotations(id)
   useSectionFocus()
   const d = q.data
@@ -195,7 +195,7 @@ const ExportButton = ({ id }: { id: string }) => (
   <Menu
     width={200}
     items={[
-      { key: "print", label: "打印档案", icon: "printer", onSelect: () => window.open(`/print/profiles?ids=${id}`, "_blank", "noopener") },
+      { key: "print", label: "导出档案长图", icon: "image", onSelect: () => window.open(`/print/profiles?ids=${id}`, "_blank", "noopener") },
       { key: "notes", label: "导出批注", icon: "download", onSelect: () => window.open(`/api/export/annotations?enterprise=${id}`, "_blank", "noopener") },
     ]}
     trigger={({ toggle, ref }) => (

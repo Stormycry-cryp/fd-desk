@@ -164,19 +164,22 @@ def test_code_recheck_appends_without_modifying_finding(client):
     assert current["rechecks"][-1]["verdict"] in ("confirmed", "refuted", "open")
 
 
-def test_pipeline_reports_real_model_configuration_failure_and_continues(client):
+def test_opportunity_analysis_pause_leaves_other_pipeline_steps_available(client):
     context = client.app.state.rework
-    assert not (context.store.directory / "runtime.json").exists()
+    direct = client.post("/api/templates/opportunities/refresh", json={"line": "video", "week": WEEK})
+    single = client.post("/api/pipeline/run", json={"steps": ["opportunities"], "week": WEEK})
+    for rejected in (direct, single):
+        assert rejected.status_code == 409
+        assert rejected.json()["code"] == "opportunities_paused"
+    assert client.get("/api/templates/opportunities", params={"line": "video"}).status_code == 200
     response = client.post("/api/pipeline/run", json={"steps": ["opportunities", "followups", "monitor"], "week": WEEK})
     assert response.status_code == 200
     context.pipeline.executor.submit(lambda: None).result(timeout=90)
     result = client.get("/api/pipeline").json()["latest"]
     assert result["id"] == response.json()["id"] and result["finishedAt"]
     states = {step["kind"]: step for step in result["steps"]}
-    assert states["opportunities"]["state"] == "failed"
-    assert states["opportunities"]["error"]["code"] == "pipeline_jobs_failed"
-    jobs = [item["job"] for item in context.repo.find("job") if item["operation"] == "templates.opportunities"]
-    assert jobs and all(job["state"] == "failed" and job["error"]["code"] == "codex_unconfigured" for job in jobs)
+    assert "opportunities" not in states
+    assert not any(item["operation"] == "templates.opportunities" for item in context.repo.find("job"))
     assert states["followups"]["state"] == "done"
     assert states["monitor"]["state"] == "done"
     rerun = client.post("/api/pipeline/run", json={"steps": ["followups"], "week": WEEK})

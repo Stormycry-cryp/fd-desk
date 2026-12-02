@@ -158,7 +158,8 @@ class CaseAnalyses:
             result = self.context.model.run("case_analysis", inputs, Result, job_id)
             validated = self.validate(result, inputs)
             usage = json.loads((directory / "usage.json").read_text())
-            cost = {**item["cost"], "spent": float(round(self.costs.amount(usage, item["price"]), 8))}
+            spent = float(round(self.costs.amount(usage, item["price"]), 8)) if item["price"] is not None else None
+            cost = {**item["cost"], "spent": spent}
             with self.store.lock:
                 item.update(**validated, cost=cost, state="done", finishedAt=now())
                 self.repo.save("case_analysis", item)

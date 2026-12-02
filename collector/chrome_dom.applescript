@@ -21,13 +21,30 @@ on run arguments
                     if (actualId as text) is (requestedId as text) then
                         if pageURL starts with expectedURL then
                             return "[" & windowIndex & "," & tabIndex & "]"
+                        else if (count of arguments) is 4 and (pageURL is missing value or pageURL is "" or pageURL is "about:blank" or pageURL starts with "chrome://newtab") then
+                            return "opening"
+                        else if (count of arguments) is 4 and pageURL starts with "https://data.zhiyitech.cn/login" then
+                            return "login"
                         else
-                            error "已登记页面的地址发生变化，需要检查登录状态"
+                            return "null"
                         end if
                     end if
                 end repeat
             end repeat
             return "null"
+        else if operation is "evaluate-id" then
+            set requestedId to item 2 of arguments
+            set sourceCode to item 3 of arguments
+            set expectedURL to "https://new-backstage.zhiyitech.cn" & item 4 of arguments
+            repeat with browserWindow in windows
+                repeat with browserTab in tabs of browserWindow
+                    if ((id of browserTab) as text) is requestedId then
+                        if (URL of browserTab) does not start with expectedURL then error "页面地址已变化"
+                        return execute browserTab javascript sourceCode
+                    end if
+                end repeat
+            end repeat
+            error "已登记的标签页不存在"
         else if operation is "evaluate" then
             set windowIndex to (item 2 of arguments) as integer
             set tabIndex to (item 3 of arguments) as integer

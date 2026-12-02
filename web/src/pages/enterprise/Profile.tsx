@@ -2,7 +2,7 @@ import { useMemo, useRef, useState } from "react"
 import type { Line } from "@spec/contract"
 import type { InsightKey, Profile, ProfileFacts, ProfileInsight, RhythmKind, Scope } from "@spec/contract"
 import { useDaily } from "../../api/hooks"
-import { useRefreshProfile } from "../../api/next"
+import { useJob, useRefreshProfile } from "../../api/next"
 import { useCtx } from "../../lib/ctx"
 import { failureName } from "../../lib/labels"
 import { ago, compact, num, pct, time, weekShort } from "../../lib/format"
@@ -107,6 +107,7 @@ const Movements = ({ p, scope }: { p: Profile; scope: Scope }) => {
 
 const Insights = ({ p }: { p: Profile }) => {
   const refresh = useRefreshProfile()
+  const job = useJob(refresh.data?.id ?? null).data ?? refresh.data
   const [more, setMore] = useState(false)
   const items = useMemo(() => [...p.insights].sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key)), [p.insights])
   const main = items.filter((i) => i.confidence !== "low")
@@ -118,9 +119,9 @@ const Insights = ({ p }: { p: Profile }) => {
         <h4>判断</h4>
         {p.generatedAt && <span className="faint num">{time(p.generatedAt)} · 第 {p.version} 版</span>}
         <span className="spacer" />
-        {busy ? <JobProgress state="running" label="生成中" /> : (
+        {busy ? <JobProgress state={job?.nextAttemptAt ? "queued" : "running"} label={job?.nextAttemptAt ? "等待网关恢复" : "生成中"} /> : (
           <Button size="xs" variant="ghost" icon="refresh" onClick={() => refresh.mutate(p.enterprise.id)} disabled={p.state === "facts_only"}>
-            重新生成
+            {p.generatedAt ? "重新生成" : "生成档案"}
           </Button>
         )}
       </header>
@@ -138,7 +139,7 @@ const Insights = ({ p }: { p: Profile }) => {
         <div className="pf-note bad">上次生成失败</div>
       ) : (
         <>
-          {p.state === "stale" && <div className="pf-note warn">数据有明显变化，下次更新时会重新生成</div>}
+          {p.state === "stale" && <div className="pf-note warn">档案依据需要重新核对，可点击重新生成</div>}
           <div className="pf-insights">
             {main.map((i) => (
               <InsightCard key={i.id} i={i} />

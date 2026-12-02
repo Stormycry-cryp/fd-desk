@@ -29,8 +29,8 @@ const defs: Def[] = [
 
 const prints: { key: string; icon: IconName; label: string; desc: string; go: () => void }[] = [
   { key: "report", icon: "report", label: "周报", desc: "两条线的数字、图表、涨跌和下周计划", go: () => navigate({ page: "report" }) },
-  { key: "profiles", icon: "printer", label: "客户档案", desc: "在客户列表勾选企业后点「打印档案」", go: () => navigate({ page: "customers" }) },
-  { key: "movements", icon: "chart", label: "涨跌原因", desc: "本周全部涨跌原因，一周一页", go: () => window.open(`/print/movements${location.search}`, "_blank") },
+  { key: "profiles", icon: "image", label: "客户档案", desc: "在客户列表勾选企业后点「导出档案」", go: () => navigate({ page: "customers" }) },
+  { key: "movements", icon: "chart", label: "涨跌原因", desc: "本周两条线的全部涨跌原因", go: () => window.open(`/print/movements${location.search}`, "_blank") },
 ]
 
 export const ExportPage = () => {
@@ -73,7 +73,7 @@ export const ExportPage = () => {
         <div>
           <h1>导出</h1>
           <div className="meta">
-            <span>表格交给运营，打印页用于汇报</span>
+            <span>表格交给运营，长图用于汇报</span>
           </div>
         </div>
         <div className="actions">
@@ -137,7 +137,7 @@ export const ExportPage = () => {
             )}
           </div>
           <div className="ex-cart">
-            <b>打印</b>
+            <b>长图</b>
             {prints.map((p) => (
               <button key={p.key} className="ex-print" onClick={p.go}>
                 <Icon name={p.icon} size="sm" />

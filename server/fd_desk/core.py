@@ -63,8 +63,9 @@ def ratio(numerator: float, denominator: float) -> float:
 
 
 def data_path(value: str | Path | None = None) -> Path:
-    path = Path(value or os.environ.get("FD_DESK_DATA_DIR", ROOT / "data")).resolve()
-    if not path.is_relative_to(ROOT / "data"):
+    base = (ROOT / "data").resolve()
+    path = Path(value or os.environ.get("FD_DESK_DATA_DIR", base)).resolve()
+    if not path.is_relative_to(base):
         raise ValueError("数据目录必须位于项目 data/ 内")
     path.mkdir(parents=True, exist_ok=True)
     return path

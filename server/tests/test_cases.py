@@ -213,7 +213,8 @@ def test_case_links_and_analysis_input(real_cases):
     response = client.post("/api/cases/analyses/estimate", json={"items": [{"id": fact.id, "unit": fact.unit}]})
     assert response.status_code == 200
     assert response.json()["cases"] == 1 and response.json()["images"] == len(images)
-    assert response.json()["estimated"] > 0 and response.json()["currency"] == "USD"
+    assert response.json()["estimated"] is None or response.json()["estimated"] > 0
+    assert response.json()["currency"] == "USD"
     assert context.repo.find("case_analysis") == []
     with context.store.connection() as conn:
         assert conn.execute("SELECT count(*) FROM case_reviews").fetchone()[0] == 0
@@ -226,18 +227,28 @@ def test_case_links_and_analysis_input(real_cases):
 def test_case_price_uses_real_cli_usage(real_cases):
     context, _ = real_cases
     costs = context.case_analyses.costs
+    configuration = json.loads((context.store.directory / "runtime.json").read_text())
+    history = Path(configuration["caseAnalysisPricing"]["historyDirectories"][0])
+    directory = next(path.parent for path in history.glob("*/usage.json"))
+    inputs = json.loads((directory / "input.json").read_text())
+    current_price, _ = costs.price()
+    current_quote, current_snapshot = costs.quote(inputs)
+    assert current_snapshot == current_price
+    assert current_quote["spent"] is None
+    if current_price is None:
+        assert current_quote["estimated"] is None
+    # 使用历史任务的真实模型和用量核对已有单价的费用计算。
+    configuration["model"] = json.loads((directory / "process.json").read_text())["model"]
+    (context.store.directory / "runtime.json").write_text(json.dumps(configuration))
     price, source = costs.price()
     assert price["model"] == json.loads((context.store.directory / "runtime.json").read_text())["model"]
     with sqlite3.connect(f'{Path(source["database"]).as_uri()}?mode=ro', uri=True) as connection:
         actual = connection.execute("SELECT input_cost_per_million,output_cost_per_million,cache_read_cost_per_million FROM model_pricing WHERE model_id=?", (price["model"],)).fetchone()
     assert (price["input"], price["output"], price["cacheRead"]) == actual
-    history = Path(source["historyDirectories"][0])
-    directory = next(path.parent for path in history.glob("*/usage.json"))
     usage = json.loads((directory / "usage.json").read_text())
     assert costs.amount(usage, price) > 0
     full_price = costs.amount({"input_tokens": usage["input_tokens"], "output_tokens": usage["output_tokens"]}, price)
     assert costs.amount(usage, price) < full_price
-    inputs = json.loads((directory / "input.json").read_text())
     quoted, snapshot = costs.quote(inputs)
     assert quoted["estimated"] > 0 and quoted["currency"] == "USD" and quoted["spent"] is None
     assert snapshot == price

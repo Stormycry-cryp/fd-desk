@@ -20,12 +20,29 @@ const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const sessionDir = join(rootDir, "data/ask");
 const runtime = JSON.parse(await readFile(join(rootDir, "data/runtime.json"), "utf8"));
 const askConfig = runtime.ask;
-if (askConfig?.model !== "gpt-6.1-sol" || askConfig?.reasoningEffort !== "high" || typeof askConfig.gatewayConfig !== "string") throw Error("问答模型配置无效");
+if (typeof askConfig?.model !== "string" || !askConfig.model.trim() || typeof askConfig.reasoningEffort !== "string" || !askConfig.reasoningEffort.trim() || typeof askConfig.gatewayConfig !== "string") throw Error("问答模型配置无效");
 const gatewayPath = resolve(rootDir, "data", askConfig.gatewayConfig);
 if (!gatewayPath.startsWith(join(rootDir, "data/private") + "/")) throw Error("网关配置路径无效");
 const gateway = await readFile(gatewayPath, "utf8").then(JSON.parse).catch(() => { throw Error("网关配置读取失败"); });
 if (typeof gateway.baseURL !== "string" || typeof gateway.apiKey !== "string" || !gateway.apiKey) throw Error("网关配置缺失");
-const model = { id: "gpt-6.1-sol", name: "gpt-6.1-sol", api: "openai-responses", provider: "zhiyi", baseUrl: gateway.baseURL, reasoning: true, input: ["text", "image"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 8192 };
+const model = {
+  id: askConfig.model,
+  name: askConfig.model,
+  api: "openai-responses",
+  provider: "zhiyi",
+  baseUrl: gateway.baseURL,
+  headers: {
+    "User-Agent": "codex_exec/0.163.0 (Mac OS 26.6.0; arm64)",
+    originator: "codex_exec",
+    "x-codex-window-id": `${randomUUID()}:0`,
+  },
+  reasoning: true,
+  thinkingLevelMap: { max: "max" },
+  input: ["text", "image"],
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  contextWindow: 128000,
+  maxTokens: 8192,
+};
 const models = createModels();
 const capacity = new ModelCapacity(join(rootDir, "data"), join(rootDir, "server/fd_desk/model_capacity.sql"));
 models.setProvider(createProvider({ id: "zhiyi", name: "知衣网关", models: [model], auth: { apiKey: { name: "知衣网关", resolve: async () => ({ auth: { apiKey: gateway.apiKey } }) } }, api: limitProviderStreams(openAIResponsesApi(), capacity) }));
@@ -204,7 +221,7 @@ async function loadSession(id, create = false) {
   else if (!(await stat(directory).catch(() => null))?.isDirectory()) return null;
   const harness = await Harness.open(await openNodeJsonlStorage(directory, ctx, { fsync: true }), { models, registry: makeRegistry(), identity: { attribution: null }, settings: { retry: { maxRetries: 1 }, stream: { timeoutMs: 120000 } } }, ctx);
   const conversation = await harness.root(ctx, { agent: { model: { provider: "zhiyi", modelId: askConfig.model }, thinkingLevel: askConfig.reasoningEffort } });
-  await conversation.configure({ maxTurns: null }, ctx);
+  await conversation.configure({ model: { provider: "zhiyi", modelId: askConfig.model }, thinkingLevel: askConfig.reasoningEffort, maxTurns: 24 }, ctx);
   const instance = { id, directory, harness, conversation, busy: false };
   sessions.set(id, instance);
   let state = await harness.snapshot(State, conversation.id, ctx);

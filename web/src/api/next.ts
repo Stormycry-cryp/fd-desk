@@ -29,7 +29,7 @@ const q2 = <T extends R>(k: T, opts: CallOpts<T> = {}, enabled = true) => ({
 
 export const errorText = (e: unknown, fallback = "操作失败") => (e instanceof RequestError ? (e.missing ? "后端尚未提供" : e.message) : fallback)
 
-export const useProfile = (id: string | null) => useQuery({ ...q("GET /api/profiles/:id", { params: { id: id ?? "" } }, !!id), staleTime: 30000 })
+export const useProfile = (id: string | null, week: string | null) => useQuery({ ...q("GET /api/profiles/:id", { params: { id: id ?? "" }, query: { week: week ?? "" } }, !!id && !!week), staleTime: 30000 })
 export const useProfileVersions = (id: string | null, enabled = true) => useQuery(q("GET /api/profiles/:id/versions", { params: { id: id ?? "" } }, !!id && enabled))
 export const useRosterExtra = (line: Line, week: string | null) => useQuery({ ...q("GET /api/profiles/roster", { query: { line, week: week ?? "" } }, !!week), staleTime: 30000 })
 export const useTags = (line?: Line) => useQuery({ ...q("GET /api/tags", { query: { line } }), staleTime: 60000 })
@@ -117,17 +117,17 @@ export const watchJob = (j: Job, onDone?: (j: Job) => void) => {
 export const useJob = (id: string | null) => useQuery({ queryKey: key("GET /api/jobs/:id", { params: { id: id ?? "" } }), queryFn: () => call("GET /api/jobs/:id", { params: { id: id! } }), enabled: false })
 
 const touchProfile = (qc: ReturnType<typeof useQueryClient>, id: string, fn: (p: Profile) => Profile) => {
-  const k = key("GET /api/profiles/:id", { params: { id } })
-  const prev = qc.getQueryData<Profile>(k)
-  if (prev) qc.setQueryData<Profile>(k, fn(prev))
-  return () => prev && qc.setQueryData(k, prev)
+  const queryKey: QueryKey = ["GET /api/profiles/:id", { id }]
+  const previous = qc.getQueriesData<Profile>({ queryKey })
+  qc.setQueriesData<Profile>({ queryKey }, (p) => p && fn(p))
+  return () => previous.forEach(([k, p]) => p && qc.setQueryData(k, p))
 }
 
 export const useRefreshProfile = () =>
   useMutation({
     mutationFn: (id: string) => call("POST /api/profiles/:id/refresh", { params: { id } }),
     onSuccess: (j, id) => {
-      toast("正在重新生成档案")
+      toast(j.nextAttemptAt ? "已提交档案，等待网关恢复" : "正在生成档案")
       watchJob(j, (r) => toast(r.state === "done" ? "档案已更新" : `档案生成失败：${r.error?.message ?? ""}`, { tone: r.state === "done" ? "ok" : "error" }))
       void id
     },
@@ -178,12 +178,10 @@ export const useAnnotate = (enterprise: string) => {
     const k = annKey(enterprise)
     const prev = qc.getQueryData<Annotation[]>(k)
     if (prev) qc.setQueryData<Annotation[]>(k, fn(prev))
-    const pk = key("GET /api/profiles/:id", { params: { id: enterprise } })
-    const pp = qc.getQueryData<Profile>(pk)
-    if (pp) qc.setQueryData<Profile>(pk, { ...pp, annotations: fn(pp.annotations) })
+    const undoProfile = touchProfile(qc, enterprise, (p) => ({ ...p, annotations: fn(p.annotations) }))
     return () => {
       if (prev) qc.setQueryData(k, prev)
-      if (pp) qc.setQueryData(pk, pp)
+      undoProfile()
     }
   }
   const replace = (a: Annotation) => (xs: Annotation[]) => (xs.some((x) => x.id === a.id) ? xs.map((x) => (x.id === a.id ? a : x)) : [a, ...xs])
@@ -263,7 +261,7 @@ export const useMovementPoll = (ids: string[]) => {
     if (!ids.length) return
     const t = window.setInterval(async () => {
       const rs = await Promise.all(ids.map((id) => call("GET /api/movements/:id", { params: { id } }).catch(() => null)))
-      if (rs.some((r) => r && (r.state === "done" || r.state === "failed"))) {
+      if (rs.some((r) => r && done(r.state))) {
         qc.invalidateQueries({ queryKey: ["GET /api/movements"] })
         qc.invalidateQueries({ queryKey: ["GET /api/profiles/roster"] })
       }

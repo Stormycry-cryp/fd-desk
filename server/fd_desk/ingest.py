@@ -107,6 +107,7 @@ def parse_rows(path):
             "enterprise_id": digest(admin, 10), "enterprise_name": enterprise_parts[0].strip(),
             "admin_phone": admin, "user_phone": user_parts[-1] if user_parts else None,
             "user_name": user_parts[0] if len(user_parts) > 1 else "",
+            "user_region": text(raw.get("用户区域")),
             "line": "inspiration" if scene == "灵感成款" else "video" if scene in VIDEO_SCENES else "other",
             "scene": scene, "mode": config.get("modeLabel"), "model": config.get("model"),
             "config": config, "prompt": prompt, "inputs": inputs, "outputs": outputs,
@@ -243,7 +244,7 @@ def import_file(store, path, *, replace_range=False, scope=None):
                         (start.isoformat(), (end + timedelta(days=1)).isoformat(), *allowed_scenes),
                     ).rowcount
                     conn.execute("INSERT OR REPLACE INTO metadata VALUES (?, ?)", (
-                        f"source:{checksum}", dump({"from": start.isoformat(), "to": end.isoformat(),
+                        f"source:{checksum}", dump({"from": start.isoformat(), "to": end.isoformat(), "importId": job["id"],
                             "rows": job["rows"], "replacedRows": removed,
                             "customerFilter": validation["customer_filter_ui"],
                             "scenes": allowed_scenes, "importedAt": job["createdAt"]}),

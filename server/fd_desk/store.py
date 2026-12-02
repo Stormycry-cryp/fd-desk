@@ -5,6 +5,7 @@ from pathlib import Path
 from threading import RLock
 
 from .core import ApiProblem, data_path, dump, now, read_spec
+from .profile_facts_revision import initialize as initialize_profile_revisions
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id=1), value TEXT NOT NULL);
@@ -82,6 +83,7 @@ class Store:
         with self.connection() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.executescript(SCHEMA)
+            conn.execute("BEGIN IMMEDIATE")
             enterprise_columns = {row["name"] for row in conn.execute("PRAGMA table_info(enterprises)")}
             if "owner_manual" not in enterprise_columns:
                 conn.execute("ALTER TABLE enterprises ADD COLUMN owner_manual INTEGER NOT NULL DEFAULT 0")
@@ -112,6 +114,7 @@ class Store:
             conn.execute("INSERT OR IGNORE INTO metadata VALUES ('analytics_revision','0')")
             conn.execute("INSERT OR IGNORE INTO metadata VALUES ('facts_revision','0')")
             conn.execute("INSERT OR IGNORE INTO metadata VALUES ('accounts_revision','0')")
+            initialize_profile_revisions(conn)
             for table in ("tasks", "enterprises", "settings", "findings", "authored", "coverage", "notes", "alert_state", "imports", "drafts", "touches", "pushes", "reruns", "automation_jobs", "account_snapshots", "account_runs"):
                 for action in ("INSERT", "UPDATE", "DELETE"):
                     conn.execute(f"CREATE TRIGGER IF NOT EXISTS analytics_{table}_{action} AFTER {action} ON {table} BEGIN UPDATE metadata SET value=CAST(value AS INTEGER)+1 WHERE key='analytics_revision'; END")
@@ -152,6 +155,13 @@ class Store:
 
     def revisions(self):
         return dict(self.observer.execute("SELECT key, CAST(value AS INTEGER) FROM metadata WHERE key IN ('analytics_revision','facts_revision')"))
+
+    def profile_facts_revision(self, enterprise):
+        return self.observer.execute("""SELECT
+            CAST((SELECT value FROM metadata WHERE key='profile_facts_base_revision') AS INTEGER)
+            + CAST((SELECT value FROM metadata WHERE key='profile_coverage_revision') AS INTEGER)
+            + COALESCE((SELECT revision FROM profile_facts_revisions WHERE enterprise_id=?), 0)
+        """, (enterprise,)).fetchone()[0]
 
     def close(self):
         with self.lock:

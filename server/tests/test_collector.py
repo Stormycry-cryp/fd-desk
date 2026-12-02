@@ -4,10 +4,10 @@ import json
 import os
 import subprocess
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from fd_desk.core import ROOT
+from fd_desk.core import ROOT, ZONE
 from fd_desk.store import Store
 
 
@@ -18,18 +18,19 @@ def collector_module():
     return module
 
 
-def test_daily_plan_preserves_missing_dates_and_refreshes_interrupted_day(client):
+def test_daily_plan_runs_yesterday_then_fills_historical_gaps(client):
     collector = collector_module()
     store = client.app.state.store
     today = date(2026, 11, 10)
     with store.connection() as conn:
         coverage = {row[0] for row in conn.execute("SELECT day FROM coverage GROUP BY day HAVING COUNT(DISTINCT line)=2")}
     state = {"days": {day: {"refreshedFor": today.isoformat()} for day in coverage}}
-    expected = [day for day in collector.days_between(collector.START, today - timedelta(days=1)) if day.isoformat() not in coverage]
+    yesterday = today - timedelta(days=1)
+    expected = [day for day in reversed(collector.days_between(collector.START, yesterday)) if day.isoformat() not in coverage]
     assert collector.plan(store, state, today) == expected
     day = max(date.fromisoformat(value) for value in coverage)
     state["days"].pop(day.isoformat())
-    assert collector.plan(store, state, today) == expected + [day]
+    assert collector.plan(store, state, today) == ([yesterday] + expected if day == yesterday else expected)
 
 
 def test_daily_process_lock_prevents_duplicate_collection(client):
@@ -40,6 +41,19 @@ def test_daily_process_lock_prevents_duplicate_collection(client):
         result = subprocess.run([sys.executable, str(ROOT / "collector/daily.py"), "--plan"], check=True, capture_output=True, text=True,
             env={**os.environ, "FD_DESK_DATA_DIR": str(client.app.state.store.directory)})
     assert json.loads(result.stdout) == {"state": "already_running"}
+
+
+def test_scheduled_recovery_waits_for_complete_day_and_fills_all_gaps(client):
+    collector = collector_module()
+    store = client.app.state.store
+    current = datetime(2026, 11, 23, 0, 45, tzinfo=ZONE)
+    state = {"days": {}}
+    assert collector.scheduled_plan(store, state, current) == []
+    recovered = collector.scheduled_plan(store, state, current.replace(hour=9))
+    assert recovered == collector.plan(store, state, current.date())
+    assert recovered[0] == date(2026, 11, 22)
+    assert date(2026, 11, 19) in recovered
+    assert current.date() not in recovered
 
 
 def test_daily_recovery_reuses_verified_export_across_execution_dates(tmp_path):
@@ -59,4 +73,4 @@ def test_daily_recovery_reuses_verified_export_across_execution_dates(tmp_path):
     assert result["rows"] == report["actual_rows"] == report["expected_total_ui"]
     assert state["days"]["2026-11-09"]["refreshedFor"] == "2026-11-10"
     assert "activeRun" not in state["days"]["2026-11-09"]
-    assert date(2026, 11, 9) in collector.plan(store, state, date(2026, 11, 11))
+    assert date(2026, 11, 9) not in collector.plan(store, state, date(2026, 11, 11))

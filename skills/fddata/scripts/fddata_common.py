@@ -2,11 +2,11 @@ import datetime
 import json
 from pathlib import Path
 
-
 HEADERS = [
     "id", "生成场景", "用户", "企业", "时间", "输入", "提示词", "输出", "配置项",
     "耗时", "扣点", "状态", "失败原因", "下载状态", "备注",
 ]
+SUPPORTED_HEADERS = [HEADERS, [*HEADERS, "用户区域"]]
 DEFAULT_SCOPE = {
     "customer_filter_ui": ["在约", "体验"],
     "scene_selection_ui": [
@@ -25,6 +25,12 @@ SCOPE_FIELDS = tuple(DEFAULT_SCOPE)
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def validate_headers(headers):
+    values = list(headers)
+    require(values in SUPPORTED_HEADERS, "导出列结构发生变化，请现场核查")
+    return values
 
 
 def parse_time(value, end_of_day=False):

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react"
 import { useQuery } from "@tanstack/react-query"
 import type { Line, MovementAnalysis, Profile, ProfileFacts, Scope } from "@spec/contract"
 import { call } from "../../api/client"
@@ -12,19 +12,18 @@ import { ErrorState, Skel, Thumb } from "../../ui/display"
 import { TrendChart } from "../../ui/charts"
 import { ConfidenceDot, HourHeat, tagDimName } from "../../ui/insight"
 import { Toaster } from "../../ui/overlays"
+import { SnapActions } from "../../ui/snapshot"
 import { insightName, rhythmName } from "../enterprise/Profile"
 import { kindName as annKindName } from "../../ui/annotate"
 
-const Bar = ({ children, back }: { children?: React.ReactNode; back: () => void }) => (
+const Bar = ({ children, back, target, name, ready }: { children?: React.ReactNode; back: () => void; target: RefObject<HTMLDivElement | null>; name: string; ready?: boolean }) => (
   <div className="report-bar no-print">
     <Button size="sm" variant="ghost" icon="chevLeft" onClick={back}>
       返回
     </Button>
     <span className="spacer" />
     {children}
-    <Button size="sm" variant="primary" icon="printer" onClick={() => window.print()}>
-      打印
-    </Button>
+    <SnapActions target={target} name={name} ready={ready} />
   </div>
 )
 
@@ -33,7 +32,7 @@ const back = () => (history.length > 1 ? history.back() : navigate({ page: "cust
 export const PrintPage = () => {
   const { route } = useCtx()
   useEffect(() => {
-    document.title = route.tpl === "movements" ? "涨跌原因 · 打印" : "客户档案 · 打印"
+    document.title = route.tpl === "movements" ? "涨跌原因" : "客户档案"
   }, [route.tpl])
   return (
     <>
@@ -44,12 +43,14 @@ export const PrintPage = () => {
 }
 
 const PrintProfiles = ({ ids }: { ids: string[] }) => {
+  const { week } = useCtx()
   const [images, setImages] = useState(false)
   const [notes, setNotes] = useState(true)
-  const q = useQuery({ queryKey: ["GET /api/profiles", ids.join()], queryFn: () => call("GET /api/profiles", { query: { ids: ids.join(",") } }), enabled: ids.length > 0 })
+  const ref = useRef<HTMLDivElement>(null)
+  const q = useQuery({ queryKey: ["GET /api/profiles", ids.join(), week], queryFn: () => call("GET /api/profiles", { query: { ids: ids.join(","), week: week! } }), enabled: ids.length > 0 && !!week })
   return (
     <>
-      <Bar back={back}>
+      <Bar back={back} target={ref} name={`客户档案-${q.data?.length === 1 ? q.data[0].enterprise.name : `${ids.length}家`}-${week ?? ""}`} ready={!!q.data?.length}>
         <Checkbox checked={notes} onChange={setNotes}>
           包含批注
         </Checkbox>
@@ -58,9 +59,9 @@ const PrintProfiles = ({ ids }: { ids: string[] }) => {
         </Checkbox>
         <span className="faint" style={{ fontSize: 13 }}>{ids.length} 家</span>
       </Bar>
-      <div className="print-doc">
+      <div className="print-doc" ref={ref}>
         {!ids.length ? (
-          <div className="faint">在客户列表勾选企业后打印</div>
+          <div className="faint">在客户列表勾选企业后导出</div>
         ) : q.isLoading ? (
           <Skel h={800} />
         ) : q.error || !q.data ? (
@@ -89,7 +90,7 @@ const ProfileSheet = ({ p, images, notes }: { p: Profile; images: boolean; notes
         </div>
         <div className="sh-meta num">
           <span>{p.generatedAt ? `档案 ${time(p.generatedAt)} · 第 ${p.version} 版` : "仅统计"}</span>
-          <span>打印于 {time(new Date().toISOString())}</span>
+          <span>导出于 {time(new Date().toISOString())}</span>
         </div>
       </header>
       {p.tags.length > 0 && (
@@ -220,10 +221,11 @@ const ProfileSheet = ({ p, images, notes }: { p: Profile; images: boolean; notes
 
 const PrintMovements = () => {
   const { week } = useCtx()
+  const ref = useRef<HTMLDivElement>(null)
   return (
     <>
-      <Bar back={() => (history.length > 1 ? history.back() : navigate({ page: "week" }))} />
-      <div className="print-doc">
+      <Bar back={() => (history.length > 1 ? history.back() : navigate({ page: "week" }))} target={ref} name={`涨跌原因-第${week ? isoWeek(week) : ""}周-${week ?? ""}`} ready={!!week} />
+      <div className="print-doc" ref={ref}>
         {week ? (["inspiration", "video"] as Line[]).map((l) => <MovementSheet key={l} line={l} week={week} />) : null}
       </div>
     </>

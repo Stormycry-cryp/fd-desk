@@ -32,8 +32,8 @@ def real_templates():
         with sqlite3.connect(f"file:{source}?mode=ro", uri=True) as original, store.connection() as copied:
             drafts = original.execute("SELECT id,value FROM drafts").fetchall()
             tasks = original.execute("SELECT row_key,enterprise_id,line,week,created_at,file_order,row_no,payload FROM tasks WHERE line='video' ORDER BY created_at DESC LIMIT 500").fetchall()
-            enterprises = original.execute("SELECT * FROM enterprises").fetchall()
-            copied.executemany("INSERT OR REPLACE INTO enterprises VALUES (?,?,?,?,?,?,?,?)", enterprises)
+            enterprises = original.execute("SELECT id,name,admin_phone,kind,contract,sales,after_sales,summary,owner_manual FROM enterprises").fetchall()
+            copied.executemany("INSERT OR REPLACE INTO enterprises(id,name,admin_phone,kind,contract,sales,after_sales,summary,owner_manual) VALUES (?,?,?,?,?,?,?,?,?)", enterprises)
             copied.executemany("INSERT OR REPLACE INTO tasks (row_key,enterprise_id,line,week,created_at,file_order,row_no,payload) VALUES (?,?,?,?,?,?,?,?)", tasks)
             copied.executemany("INSERT OR REPLACE INTO drafts VALUES (?,?)", drafts)
         context = SimpleNamespace(store=store, engine=Engine(store), media=Thumbnails(store.directory))

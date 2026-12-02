@@ -1,6 +1,7 @@
 import copy
 import json
 import re
+from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Literal
@@ -12,7 +13,7 @@ from rapidfuzz import fuzz
 
 from . import analysis
 from .cases import CaseRef
-from .core import ApiProblem, Line, now, shift_week, validate_week, week_key
+from .core import ROOT, ZONE, ApiProblem, Line, digest, dump, now, shift_week, validate_week, week_key
 from .engine import main_value, rate, ref
 from .record_analysis import cleanup_images
 
@@ -113,6 +114,8 @@ class ReviewResult(TemplateModel):
 
 
 class Templates:
+    opportunities_paused = True
+
     def __init__(self, context):
         self.context, self.store, self.engine, self.repo = context, context.store, context.engine, context.repo
         context.jobs.register("templates.opportunities", self._analyze)
@@ -329,8 +332,49 @@ class Templates:
         item = self.get(key)
         return self.context.jobs.submit("draft_write", "templates.review", {"template": key, "version": item["current"]["version"]})
 
+    def require_opportunity_analysis(self):
+        if self.opportunities_paused:
+            raise ApiProblem(409, "opportunities_paused", "模板机会分析已暂停")
+
     def refresh_opportunities(self, line, week):
-        return self.context.jobs.submit("opportunities", "templates.opportunities", {"line": line, "week": validate_week(week)})
+        self.require_opportunity_analysis()
+        week = validate_week(week)
+        with self.store.lock:
+            with self.store.connection() as conn:
+                active = conn.execute("""SELECT value FROM rework_objects WHERE kind='job' AND state IN ('queued','running')
+                    AND json_extract(value,'$.operation')='templates.opportunities'
+                    AND json_extract(value,'$.payload.line')=? AND json_extract(value,'$.payload.week')=? LIMIT 1""",
+                    (line, week)).fetchone()
+            if active:
+                return json.loads(active[0])["job"]
+            evidence = self._model_evidence(self._evidence(line, week))
+            version = self._opportunity_version()
+            signature = digest(dump(["templates.opportunities", version, line, week, evidence]))
+            with self.store.connection() as conn:
+                prior = conn.execute("""SELECT value FROM rework_objects WHERE kind='job'
+                    AND json_extract(value,'$.signature')=? ORDER BY rowid DESC LIMIT 1""", (signature,)).fetchone()
+            if prior:
+                job = json.loads(prior[0])["job"]
+                if job["state"] in ("queued", "running", "done"):
+                    return job
+                finished = datetime.fromisoformat(job["finishedAt"])
+                if datetime.now(ZONE) - finished < timedelta(hours=1):
+                    return job
+            return self.context.jobs.submit("opportunities", "templates.opportunities",
+                {"line": line, "week": week, "modelInputHash": digest(dump([version, evidence]))}, signature=signature)
+
+    def _opportunity_version(self):
+        config_path = self.store.directory / "runtime.json"
+        config = json.loads(config_path.read_text()) if config_path.is_file() else {}
+        prompt = (ROOT / "server/fd_desk/prompts/opportunities.md").read_text()
+        return digest(dump([prompt, OpportunityResult.model_json_schema(), config.get("model"), config.get("reasoningEffort")]))
+
+    @staticmethod
+    def _model_evidence(catalog):
+        return [{"clusterId": key, "evidence": entry["evidence"],
+                 "enterpriseIds": [owner["id"] for owner in entry["enterprises"]],
+                 "variants": entry["variants"], "unresolvedChains": len(entry["unresolvedChains"])}
+                for key, entry in sorted(catalog.items())]
 
     def _retry_share(self, part):
         if part.empty:
@@ -376,28 +420,25 @@ class Templates:
         return values
 
     def _analyze(self, job_id, payload):
+        self.require_opportunity_analysis()
         line, week = payload["line"], payload["week"]
         with self.store.lock:
             catalog = self._evidence(line, week)
         choices = []
-        entries = list(catalog.values())
-        chunks = [entries[index:index + 100] for index in range(0, len(entries), 100)]
-        profiles = {}
+        entries = self._model_evidence(catalog)
+        chunks = [entries[index:index + 40] for index in range(0, len(entries), 40)]
+        version = self._opportunity_version()
+        if payload.get("modelInputHash") and payload["modelInputHash"] != digest(dump([version, entries])):
+            raise ApiProblem(409, "analysis_input_changed", "模板机会排队期间证据发生变化，请重新提交")
         for index, chunk in enumerate(chunks):
-            input_path = self.store.directory / "analysis" / f"{job_id}-{index}" / "input.json"
-            if input_path.is_file():
-                inputs = json.loads(input_path.read_text())
-                if inputs["line"] != line or inputs["week"] != week or inputs["clusters"] != chunk:
-                    raise ApiProblem(409, "analysis_input_changed", "模板机会恢复时来源证据已经变化，请重新发起分析")
+            inputs = {"line": line, "week": week, "clusters": chunk}
+            cache_id = digest(dump([version, inputs]))
+            cached = next(iter(self.repo.find("opportunity_analysis", state=cache_id)), None)
+            if cached is None:
+                result = self.context.model.run("opportunities", inputs, OpportunityResult, f"{job_id}-{cache_id[:16]}")
+                self.repo.save("opportunity_analysis", {"id": cache_id, "result": result.model_dump()}, state=cache_id)
             else:
-                owners = sorted({owner["id"] for entry in chunk for owner in entry["enterprises"]})
-                for owner in owners:
-                    if owner not in profiles:
-                        with self.store.lock:
-                            profile = self.context.profiles.get(owner)
-                        profiles[owner] = {key: profile.get(key) for key in ("enterprise", "headline", "insights", "tags")}
-                inputs = {"line": line, "week": week, "clusters": chunk, "profiles": [profiles[owner] for owner in owners]}
-            result = self.context.model.run("opportunities", inputs, OpportunityResult, f"{job_id}-{index}")
+                result = OpportunityResult.model_validate(cached["result"])
             keys = {entry["clusterId"] for entry in chunk}
             choices.extend(choice for choice in result.opportunities if choice.clusterId in keys)
             self.context.jobs.progress(job_id, index + 1, len(chunks) + 1)

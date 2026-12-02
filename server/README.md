@@ -38,15 +38,15 @@ node agent/verify-lan.mjs http://chem.local:8767
 ~/.local/bin/uv run --directory server fd-desk selfcheck
 ```
 
-自检使用隔离数据库和既有真实输入，对照 `spec/golden.json` 验证统计和重复导入，并写入验证与夹具目录。它不验证模型、生图或问答的端到端能力。常规测试可在 `server/` 使用现有环境运行 `pytest`。`fd-desk profiles init` 需要后端已启动，提交持久初始化申请后立即返回，进度通过 `GET /api/pipeline` 查看。每批最多十家，批次依次执行，后台最多三个模型请求；已完成档案跳过，失败企业冷却十分钟后可再次处理。文字模型任务不设每日数量或金额上限，服务恢复后继续未完成批次。
+自检使用隔离数据库和既有真实输入，对照 `spec/golden.json` 验证统计和重复导入，并写入验证与夹具目录。常规测试可在 `server/` 使用现有环境运行 `pytest`。`fd-desk profiles init` 在后端启动后提交初始化申请，进度通过 `GET /api/pipeline` 查看。初始化会纳入符合条件且尚未生成档案的企业，按模型允许的输入大小分批。短期限流时记录恢复时间，服务恢复后继续未完成的批次。每日采集在本地更新统计与可复用证据，新增判断可从客户页面提交。
 
 ## 配置与数据
 
 SQLite 默认位于 `data/fd-desk.db`，采用 WAL；上传暂存和工作文件位于 `data/work/`。`FD_DESK_DATA_DIR` 可覆盖运行数据目录。默认设置来源是 `spec/settings.default.json`，运行设置持久化在数据库，通过 `GET/PUT /api/settings` 读取或更新。`pipeline` 控制模型任务并发、每次档案数量、最少任务数和档案最大年龄；`trials` 控制预算、币种、用例数、写法数和并发；`followups.suggestionsPerWeek` 控制每周建议数量。以运行时设置为准，默认值分别为流水线并发 3、每批档案 40、最低 20 个任务、28 天；试验每日 50 CNY、最多 12 个用例和 3 个写法、并发 4；每周跟进建议 12 条。
 
-模型分析使用 `data/runtime.json` 指定的本机 Codex CLI、Codex Home、模型、渠道和推理强度；当前为 `gpt-6.1-sol`、`ultra`、`custom`。任务输入、结构化输出和进程记录保存在 `data/analysis/`。问答使用独立 pi 进程，通过知衣网关调用 `gpt-6.1-sol`、`high`，配置在 `data/private/zhiyi-gateway.json`，会话存储在 `data/ask/`。试验台调用 LiteLLM Skill runner，固定使用内网 `http://litellm-gray.sometimes.cn`，凭据读取本机 Skill 外的配置，估算费用和 FD 映射来自 `data/private/litellm-prices.json`。
+模型分析使用 `data/runtime.json` 指定的本机 Codex CLI、Codex Home、模型、渠道和推理强度，当前为 `gpt-6.2-sol`、`high`、`custom`。任务输入、结构化输出、用量和会话编号保存在各自任务目录。问答使用独立 pi 进程，通过知衣网关调用 `gpt-6.2-sol / high`，会话存储在 `data/ask/`。固定采集程序通过 `gpt-6.1-terra / high` 复核证据摘要。试验台调用 LiteLLM Skill runner，固定使用内网 `http://litellm-gray.sometimes.cn`，凭据读取本机 Skill 外的配置，估算费用和 FD 映射来自 `data/private/litellm-prices.json`。
 
-Case 文本分析的 `caseAnalysisPricing.database` 指向本机 CC Switch 数据库，只读查询当前模型价格和当前 Codex 渠道倍率。`caseAnalysisPricing.historyDirectories` 指定已完成的真实 Case 分析目录，相对路径以运行数据目录为基准；每项保留 `input.json`、`process.json`、`usage.json` 和 `answer.json`。预估使用最近同模型记录，按 Case 数量、图片数量和文本规模调整用量并计算 USD 金额；缓存费用由本次实际用量计算，单价在创建分析时保存。当前参考用量保存在 `data/verification/cases-live/analysis`，后续已完成分析也自动参与预估。
+Case 文本分析的 `caseAnalysisPricing.database` 指向本机 CC Switch 数据库，只读查询当前模型价格和当前 Codex 渠道倍率。`caseAnalysisPricing.historyDirectories` 指定已完成的真实 Case 分析目录，相对路径以运行数据目录为基准；每项保留 `input.json`、`process.json`、`usage.json` 和 `answer.json`。预估使用最近同模型记录，按 Case 数量、图片数量和文本规模调整用量并计算 USD 金额；缓存费用由本次实际用量计算，单价在创建分析时保存。缺少当前模型单价时，预估和实际金额为 `null`；缺少同模型历史用量时，预估金额为 `null`，分析照常执行并保存真实用量。当前参考用量保存在 `data/verification/cases-live/analysis`，后续已完成分析也自动参与预估。
 
 所有应用模型请求通过 `data/service/model-capacity.sqlite3` 共用并发额度：总额度五项，为当前主会话预留一项，应用最多四项；后台分析、采集与图片生成合计最多三项。问答可以使用剩余名额，后台排队不会占用问答空余容量。名额绑定实际进程及启动时间，进程结束后自动释放；排队问答可以取消。
 
@@ -64,7 +64,7 @@ Case 文本分析的 `caseAnalysisPricing.database` 指向本机 CC Switch 数�
 
 - R1 档案和批注：`GET /api/profiles`、`GET /api/profiles/roster`、`GET /api/profiles/:id`、`GET /api/profiles/:id/versions`，`POST /api/profiles/init`、`POST /api/profiles/:id/refresh`，`PUT /api/profiles/:id/tags` 和 `/headline`；`GET /api/tags`；`/api/annotations` 及其 entries 支持增删改查。初始化接口返回流水线运行记录，刷新返回后台任务。
 - R2 流水线和变动：`GET /api/pipeline`、`POST /api/pipeline/run`、`GET /api/jobs/:id`；`GET/POST /api/movements` 和 `GET /api/movements/:id`。流水线包括 facts、profiles、movement、opportunities、followups、monitor，支持选择步骤和周。
-- R3 模板：`/api/templates` 支持列表、创建和详情修改删除，子路径 `revise`、`restore`、`review` 管理版本与审核；`/api/templates/opportunities` 支持查询、状态更新和 `refresh`；`GET /api/templates/monitor` 查询监控。模板通过表格交付运营。
+- R3 模板：`/api/templates` 支持列表、创建和详情修改删除，子路径 `revise`、`restore`、`review` 管理版本与审核；`/api/templates/opportunities` 支持查询和状态更新。模板机会分析暂停，`refresh` 返回暂停状态，采集后的流水线跳过分析。`GET /api/templates/monitor` 查询监控。模板通过表格交付运营。
 - R4 试验：`GET /api/trials/budget`、`/candidates`，`GET/POST /api/trials`，单次试验支持查询、新增 arms 和 cases、retry、cells 标注、cancel 和 adopt。创建后立即执行，按照每日预算预留费用。
 - R5 问答和跟进：`/api/ask/sessions` 支持创建、列表、查看、删除，`POST .../messages` 返回 SSE 事件流，`POST .../stop` 停止回答；问答支持跨周比较、原因分析、连续追问、看图、分组汇总和派生指标计算，按问题输出文字、卡片、图表和列表，工具读取真实业务数据。详见 `agent/README.md`。`GET/POST /api/followups` 和 `PATCH/DELETE /api/followups/:id` 管理个人跟进；`POST /api/findings/:id/recheck` 提交结论复核任务。
 - R6 导出：`GET /api/export/:kind` 返回单个 XLSX；`POST /api/export/bundle` 接收 `items`（每项含 `kind` 和字符串参数 `params`），返回任务；完成后从 `GET /api/export/download/:id` 下载 ZIP。

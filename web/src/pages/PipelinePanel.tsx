@@ -54,14 +54,14 @@ export const PipelinePanel = () => {
   }
   if (q.isLoading) return <Skel h={360} r={12} />
   if (q.error || !q.data) return <Card><ErrorState error={q.error} retry={() => q.refetch()} /></Card>
-  const { latest, history, limits } = q.data
+  const { latest, history, capacity } = q.data
   const running = !!latest && !latest.finishedAt
   return (
     <div className="grid">
       <Card
         className="span-8"
         title="流水线"
-        sub={latest ? `${latest.trigger === "collector" ? "采集后自动" : "手动"} · ${time(latest.startedAt)}${latest.week ? ` · ${weekShort(latest.week)} 周` : ""}` : undefined}
+        sub={latest ? `${latest.trigger === "collector" ? "后台自动" : "手动"} · ${time(latest.startedAt)}${latest.week ? ` · ${weekShort(latest.week)} 周` : ""}` : undefined}
         actions={
           <div className="row" style={{ gap: 8 }}>
             <Button size="sm" variant="ghost" icon="layers" loading={busy === "init"} disabled={running} onClick={() => run(undefined, true)}>
@@ -85,10 +85,10 @@ export const PipelinePanel = () => {
         )}
       </Card>
       <div className="span-4 stack" style={{ gap: 16 }}>
-        <Card title="限制">
+        <Card title="模型进程">
           <div className="pl-limits">
-            <div><b className="num">{limits.profilesPerRun}</b><span>每次更新档案数</span></div>
-            <div><b className="num">{limits.concurrency}</b><span>并发</span></div>
+            <div><b className="num">{capacity.running}</b><span>正在执行</span></div>
+            <div><b className="num">{capacity.queued}</b><span>等待执行</span></div>
           </div>
         </Card>
         <Card flush title="历史" sub={history.length ? `${history.length} 次` : undefined}>

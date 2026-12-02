@@ -1870,6 +1870,10 @@
 }
 
 .mv-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: 500;
   color: var(--ink);
   max-width: 260px;
@@ -1958,7 +1962,7 @@
 
 .mv-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
 }
 
@@ -4397,4 +4401,83 @@
     gap: 12px;
     padding: 0 16px;
   }
+}
+
+.model-mix .mm-cols {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 48px;
+  margin-top: 16px;
+}
+
+.model-mix .barlist .item {
+  grid-template-columns: minmax(0, 220px) minmax(0, 1fr) auto;
+}
+
+.mm-l {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mm-l > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-mix .barlist .item > .track {
+  height: 8px;
+}
+
+.model-mix .barlist .item:hover > .track > .fill {
+  filter: brightness(0.94);
+}
+
+.mm-l i {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.mm-v {
+  display: inline-flex;
+  gap: 8px;
+  justify-content: flex-end;
+  min-width: 82px;
+}
+
+.mm-v .faint {
+  min-width: 34px;
+  text-align: right;
+}
+
+@media (max-width: 1280px) {
+  .model-mix .mm-cols {
+    gap: 0 28px;
+  }
+
+  .model-mix .barlist .item {
+    grid-template-columns: minmax(0, 190px) minmax(0, 1fr) auto;
+  }
+}
+
+.report.snap {
+  min-height: 0;
+  padding-bottom: 40px;
+}
+
+.print-doc.snap {
+  padding: 24px;
+  gap: 24px;
+  background: #fff;
+}
+
+.print-doc.snap .sheet {
+  box-shadow: inset 0 0 0 1px var(--line);
 }
