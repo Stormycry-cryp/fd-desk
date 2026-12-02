@@ -304,8 +304,8 @@ export const CustomersPage = () => {
       {selected.size > 0 && (
         <div className="bulkbar">
           <span className="n">已选 {selected.size} 家</span>
-          <Button size="sm" variant="primary" icon="printer" onClick={() => window.open(`/print/profiles?ids=${[...selected].join(",")}`, "_blank", "noopener")}>
-            打印档案
+          <Button size="sm" variant="primary" icon="image" onClick={() => window.open(`/print/profiles?ids=${[...selected].join(",")}`, "_blank", "noopener")}>
+            导出档案
           </Button>
           <Button size="sm" icon="download" onClick={() => exportFile(url("GET /api/enterprises/export", { query: { line, week: week!, ids: [...selected] } }), `客户名单_${lineName[line]}_${week}.xlsx`)}>导出所选企业</Button>
           <Button size="sm" variant="ghost" icon="x" onClick={() => setSelected(new Set())}>
@@ -334,8 +334,8 @@ const Row = ({ r, x, cols, tr, onAnalyze, line, converting, focus, open, selecte
           <div className="stack" style={{ minWidth: 0, overflow: "hidden" }}>
             <span className="name">{r.enterprise.name}</span>
             <span className="sub">
-              {x?.tags.length ? x.tags.filter((t) => t.dimension !== "rhythm").slice(0, 2).map((t) => <TagChip key={t.dimension} t={t} />) : <span>{ago(r.lastActiveAt)}</span>}
               <PointsTag a={accountOf(r)} />
+              {x?.tags.length ? x.tags.filter((t) => t.dimension !== "rhythm").slice(0, isLow(accountOf(r)) ? 1 : 2).map((t) => <TagChip key={t.dimension} t={t} />) : <span>{ago(r.lastActiveAt)}</span>}
               {!r.downloadSignalReliable ? (
                 <Tooltip content={`任务多但几乎不下载，可能用别的方式保存结果${r.excluded ? "；已从对比中排除" : ""}`}>
                   <span className="badge warn">下载存疑</span>
@@ -446,12 +446,12 @@ const Row = ({ r, x, cols, tr, onAnalyze, line, converting, focus, open, selecte
 
 const MoveCell = ({ r, x, onAnalyze }: { r: RosterRow; x: RosterExtra | undefined; onAnalyze: () => void }) => {
   const m = x?.movement
-  const can = r.movement !== "steady" || (r.comparable && r.comparable.previous > 0)
+  const can = r.comparable && r.comparable.current !== r.comparable.previous
   if (m && (m.state === "queued" || m.state === "running"))
     return (
       <span className="move-cell">
         <MovementTag m={r.movement} />
-        <JobProgress state={m.state} label="分析中" />
+        <JobProgress state={m.state} label={m.state === "queued" ? "等待分析" : "分析中"} />
       </span>
     )
   if (m && m.state === "done")

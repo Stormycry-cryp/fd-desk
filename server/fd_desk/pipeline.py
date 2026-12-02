@@ -1,5 +1,5 @@
+import json
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
 from uuid import uuid4
 
 from fastapi import FastAPI
@@ -7,6 +7,8 @@ from pydantic import BaseModel, ConfigDict
 
 from .core import LINES, ROOT, ApiProblem, now, validate_week
 from .model_capacity import ModelCapacity
+from .model_retry import extend_gateway_wait
+from .pipeline_analysis import PipelineAnalysis, error_detail
 from .views import meta
 
 STEPS = ("facts", "profiles", "movement", "opportunities", "followups", "monitor")
@@ -24,45 +26,81 @@ class Pipeline:
         self.repo = context.repo
         self.store = context.store
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fd-pipeline")
+        self.analysis = PipelineAnalysis(self)
         self.active = {}
 
     def status(self):
-        history = sorted(self.repo.find("pipeline"), key=lambda item: item["startedAt"], reverse=True)[:30]
+        with self.store.connection() as conn:
+            history = [json.loads(row[0]) for row in conn.execute("""SELECT value FROM rework_objects
+                WHERE kind='pipeline' ORDER BY json_extract(value,'$.startedAt') DESC LIMIT 30""")]
+        latest = next(iter(self.unfinished()), history[0] if history else None)
         settings = self.store.settings()["pipeline"]
         initialization = self.repo.find("profile_initialization")
-        return {"latest": history[0] if history else None, "history": history,
+        return {"latest": latest, "history": history,
                 "accounts": self.context.engine.accounts.status(),
                 "initialization": {**initialization[0], **self.context.profiles.initialization_counts()} if initialization else None,
                 "capacity": ModelCapacity(ROOT / "data").status(),
-                "limits": {"profilesPerRun": settings["profilesPerRun"], "concurrency": min(3, settings["concurrency"])}}
+                "limits": {"concurrency": min(3, settings["concurrency"])}}
+
+    def unfinished(self):
+        with self.store.connection() as conn:
+            return [json.loads(row[0]) for row in conn.execute("""SELECT value FROM rework_objects
+                WHERE kind='pipeline' AND json_extract(value,'$.finishedAt') IS NULL ORDER BY rowid DESC""")]
+
+    def blocking_runs(self, collected):
+        runs = self.unfinished()
+        if not collected:
+            return runs
+        stamp = now()
+        return [run for run in runs if (run["trigger"] == "collector" or not run.get("nextAttemptAt")
+                                        or run["nextAttemptAt"] <= stamp)]
 
     def create(self, steps=None, week=None, trigger="manual", *, initialize=False):
         selected = list(STEPS) if steps is None else steps
         if not selected or len(set(selected)) != len(selected) or set(selected) - set(STEPS):
             raise ApiProblem(422, "invalid_pipeline_steps", "流水线步骤必须来自事实、档案、变动、机会、跟进和监控，且不能重复")
         selected = [kind for kind in STEPS if kind in selected]
+        collected = trigger == "collector" and not initialize
+        if "opportunities" in selected and (collected or self.context.templates.opportunities_paused):
+            selected.remove("opportunities")
+            if not selected:
+                self.context.templates.require_opportunity_analysis()
         if week:
             week = validate_week(week)
         with self.store.lock:
-            current = next((item for item in self.repo.find("pipeline") if item["finishedAt"] is None), None)
+            current = next(iter(self.blocking_runs(collected)), None)
             if current:
-                initial_run = any(item["id"] == current["id"] for item in self.repo.find("profile_init"))
-                if [step["kind"] for step in current["steps"]] != selected or current["week"] != week or initial_run != initialize:
+                with self.store.connection() as conn:
+                    initial_run = conn.execute("SELECT 1 FROM rework_objects WHERE kind='profile_init' AND id=?",
+                                               (current["id"],)).fetchone() is not None
+                if (current["trigger"] != trigger or [step["kind"] for step in current["steps"]] != selected
+                        or current["week"] != week or initial_run != initialize):
                     raise ApiProblem(409, "pipeline_running", "已有流水线正在执行，请等待完成后提交所选步骤")
                 return current
             item = {"id": uuid4().hex, "trigger": trigger, "week": week,
                     "steps": [{"kind": kind, "state": "queued", "progress": {"done": 0, "total": 0}, "detail": None,
                                "error": None, "startedAt": None, "finishedAt": None} for kind in selected],
                     "startedAt": now(), "finishedAt": None}
-            self.repo.save("pipeline", item)
-            if initialize:
-                self.repo.save("profile_init", {"id": item["id"]})
-                previous = self.repo.find("profile_initialization")
-                self.repo.save("profile_initialization", {"id": "all", "state": "running",
-                    "requestedAt": previous[0]["requestedAt"] if previous else now(), "nextAttemptAt": None})
-            self.active[item["id"]] = self.executor.submit(self.execute, item["id"])
-            self.active[item["id"]].add_done_callback(lambda future: self.active.pop(item["id"], None))
+            with self.store.connection() as conn:
+                self.repo.save("pipeline", item, conn=conn)
+                if any(kind in ("profiles", "movement") for kind in selected):
+                    self.repo.save("pipeline_analysis", {"id": item["id"], "plan": None, "incremental": True,
+                                                          "collectedOnly": collected, "referenceFigures": True}, conn=conn)
+                if initialize:
+                    self.repo.save("profile_init", {"id": item["id"]}, conn=conn)
+                    self.repo.save("profile_initialization", {"id": "all", "state": "running",
+                        "requestedAt": item["startedAt"], "nextAttemptAt": None}, conn=conn)
+            self.schedule(item["id"])
             return item
+
+    def schedule(self, run_id):
+        future = self.executor.submit(self.execute, run_id)
+        self.active[run_id] = future
+        future.add_done_callback(lambda _: self.forget(run_id))
+
+    def forget(self, run_id):
+        with self.store.lock:
+            self.active.pop(run_id, None)
 
     def update(self, run_id, index, **changes):
         with self.store.lock:
@@ -70,10 +108,37 @@ class Pipeline:
             item["steps"][index].update(changes)
             self.repo.save("pipeline", item)
 
+    def defer(self, batch, retry_at, *, gateway_rejected=False):
+        with self.store.lock, self.store.connection() as conn:
+            if gateway_rejected:
+                retry_at = extend_gateway_wait(conn, retry_at)
+            run = self.repo.get("pipeline", batch["id"])
+            run["nextAttemptAt"] = retry_at
+            for step in run["steps"]:
+                if step["kind"] in ("profiles", "movement") and step["state"] in ("queued", "running"):
+                    step.update(state="queued", detail=f"网关限流，{retry_at[:10]} {retry_at[11:19]} 后继续")
+            self.repo.save("pipeline_analysis", batch, conn=conn)
+            self.repo.save("pipeline", run, conn=conn)
+
     def execute(self, run_id):
         run = self.repo.get("pipeline", run_id)
+        with self.store.connection() as conn:
+            present = conn.execute("SELECT 1 FROM rework_objects WHERE kind='pipeline_analysis' AND id=?",
+                                   (run_id,)).fetchone()
+        batch = self.repo.get("pipeline_analysis", run_id) if present else None
+        group = [(index, step["kind"]) for index, step in enumerate(run["steps"])
+                 if step["kind"] in ("profiles", "movement") and step["state"] in ("queued", "running")]
         for index, step in enumerate(run["steps"]):
-            if step["state"] == "done":
+            if step["state"] in ("done", "failed", "cancelled"):
+                continue
+            if batch is not None and step["kind"] in ("profiles", "movement"):
+                if group and index == group[0][0]:
+                    try:
+                        if self.analysis.execute(batch, group):
+                            return
+                    except Exception as error:  # noqa: BLE001 保留执行错误并结束关联步骤
+                        for group_index, _kind in group:
+                            self.update(run_id, group_index, state="failed", finishedAt=now(), error=error_detail(error))
                 continue
             self.update(run_id, index, state="running", startedAt=now(), error=None)
             try:
@@ -83,18 +148,40 @@ class Pipeline:
                 continue
             item = self.repo.get("pipeline", run_id)["steps"][index]
             self.update(run_id, index, state="done", finishedAt=now(), progress={"done": item["progress"]["total"], "total": item["progress"]["total"]})
-        with self.store.lock:
+        with self.store.lock, self.store.connection() as conn:
             run = self.repo.get("pipeline", run_id)
             run["finishedAt"] = now()
-            self.repo.save("pipeline", run)
-            if any(item["id"] == run_id for item in self.repo.find("profile_init")):
+            run.pop("nextAttemptAt", None)
+            self.repo.save("pipeline", run, conn=conn)
+            if conn.execute("SELECT 1 FROM rework_objects WHERE kind='profile_init' AND id=?", (run_id,)).fetchone():
                 initial = self.repo.get("profile_initialization", "all")
-                delay = 60 if any(step["state"] == "failed" or not step["progress"]["total"] for step in run["steps"]) else 0
-                initial.update(state="waiting", nextAttemptAt=(datetime.fromisoformat(now()) + timedelta(seconds=delay)).isoformat(timespec="seconds"))
-                self.repo.save("profile_initialization", initial)
+                counts = self.context.profiles.initialization_counts()
+                initial.update(state="manual" if counts["remaining"] else "complete", nextAttemptAt=None)
+                self.repo.save("profile_initialization", initial, conn=conn)
+
+    def movement_targets(self, week):
+        context = self.context
+        with self.store.lock:
+            context.engine.refresh()
+            metadata = meta(context.engine)
+            chosen = {(enterprise, line, target_week): trigger
+                      for enterprise, line, target_week, trigger in context.movements.refresh_targets(week)}
+            for line in LINES:
+                complete = [value["week"] for value in metadata["coverage"]
+                            if value["line"] == line and value["complete"] and (week is None or value["week"] == week)]
+                if not complete:
+                    continue
+                target_week = max(complete)
+                candidates = context.movements.candidates(line, target_week)
+                for candidate in candidates["up"] + candidates["down"]:
+                    chosen.setdefault((candidate["enterprise"], line, target_week), "auto")
+        return [(*target, trigger) for target, trigger in chosen.items()]
 
     def execute_step(self, run_id, index, kind, week):
         context = self.context
+        if kind == "opportunities" and context.templates.opportunities_paused:
+            self.update(run_id, index, detail="模板机会分析已暂停", progress={"done": 0, "total": 0})
+            return
         with self.store.lock:
             context.engine.refresh()
             metadata = meta(context.engine)
@@ -138,16 +225,23 @@ class Pipeline:
         if kind in ("movement", "opportunities"):
             jobs = []
             try:
+                if kind == "movement":
+                    with self.store.lock:
+                        movement_targets = {(enterprise, line, target_week): trigger
+                                            for enterprise, line, target_week, trigger in context.movements.refresh_targets(week)}
                 for line, target_week in targets.items():
                     if kind == "movement":
                         with self.store.lock:
                             selected = context.movements.candidates(line, target_week)
                         for candidate in selected["up"] + selected["down"]:
-                            with self.store.lock:
-                                item = context.movements.create(candidate["enterprise"], line, target_week, "auto")
-                            jobs.append(item["id"])
+                            movement_targets.setdefault((candidate["enterprise"], line, target_week), "auto")
                     else:
                         jobs.append(context.templates.refresh_opportunities(line, target_week)["id"])
+                if kind == "movement":
+                    for (enterprise, line, target_week), trigger in movement_targets.items():
+                        with self.store.lock:
+                            item = context.movements.create(enterprise, line, target_week, trigger)
+                        jobs.append(item["id"])
             finally:
                 self.update(run_id, index, progress={"done": 0, "total": len(jobs)})
                 self.wait_jobs(run_id, index, jobs, 0, len(jobs))
@@ -179,46 +273,40 @@ class Pipeline:
         with self.store.lock:
             with self.store.connection() as conn:
                 row = conn.execute("SELECT value FROM metadata WHERE key='pipeline_pending'").fetchone()
-            if row is None or any(item["finishedAt"] is None for item in self.repo.find("pipeline")):
+            if row is None or self.blocking_runs(collected=True):
                 return
             self.create(trigger="collector")
             with self.store.connection() as conn:
                 conn.execute("DELETE FROM metadata WHERE key='pipeline_pending' AND value=?", (row[0],))
 
-    def consume_initialization(self):
+    def resume_ready(self):
         with self.store.lock:
-            pending = self.repo.find("profile_initialization")
-            if not pending or pending[0]["state"] == "complete":
-                return
-            initial = pending[0]
-            if any(item["finishedAt"] is None for item in self.repo.find("pipeline")):
-                return
-            counts = self.context.profiles.initialization_counts()
-            if not counts["remaining"]:
-                initial.update(state="complete", nextAttemptAt=None)
-                self.repo.save("profile_initialization", initial)
-                return
-            if initial["nextAttemptAt"] and initial["nextAttemptAt"] > now():
-                return
-            self.create(["profiles"], initialize=True)
+            stamp = now()
+            for item in self.unfinished():
+                if item["id"] not in self.active and (not item.get("nextAttemptAt") or item["nextAttemptAt"] <= stamp):
+                    self.schedule(item["id"])
 
     def recover(self):
         with self.store.lock:
             for initial in self.repo.find("profile_initialization"):
-                if initial["state"] == "daily_limit":
-                    initial.update(state="waiting", nextAttemptAt=None)
+                if initial["state"] in ("waiting", "daily_limit"):
+                    initial.update(state="manual", nextAttemptAt=None)
                     self.repo.save("profile_initialization", initial)
-        for item in self.repo.find("pipeline"):
-            if item["finishedAt"] is None:
-                self.active[item["id"]] = self.executor.submit(self.execute, item["id"])
+        self.resume_ready()
 
     def shutdown(self):
         self.executor.shutdown(wait=True)
 
 
-def queue_event(store):
+def queue_event(store, *, event_key=None):
     with store.lock, store.connection() as conn:
-        conn.execute("INSERT OR REPLACE INTO metadata VALUES ('pipeline_pending',?)", (now(),))
+        if event_key is not None:
+            inserted = conn.execute("INSERT OR IGNORE INTO metadata VALUES (?,?)",
+                                    (f"pipeline_event:{event_key}", now()))
+            if not inserted.rowcount:
+                return
+        conn.execute("INSERT OR REPLACE INTO metadata VALUES ('pipeline_pending',?)",
+                     (f"{now()}#{uuid4().hex}",))
 
 
 def mount(app: FastAPI, context):

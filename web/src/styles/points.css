@@ -109,6 +109,7 @@
 }
 
 .pt-tag {
+  flex: none;
   display: inline-flex;
   align-items: center;
   height: 20px;

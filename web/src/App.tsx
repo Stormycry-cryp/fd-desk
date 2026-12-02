@@ -75,7 +75,7 @@ export const App = () => {
     }
   })
   useEffect(() => {
-    const titles: Record<string, string> = { cases: "记录", export: "导出", playground: "试验台", print: "打印", week: "本周", customers: "客户", touches: "跟进", templates: "模板", analysis: "分析", data: "数据", report: "周报", enterprise: "企业" }
+    const titles: Record<string, string> = { cases: "记录", export: "导出", playground: "试验台", print: "导出", week: "本周", customers: "客户", touches: "跟进", templates: "模板", analysis: "分析", data: "数据", report: "周报", enterprise: "企业" }
     document.title = `${titles[route.page] ?? ""} · FD 客户台`
     window.scrollTo({ top: 0 })
   }, [route.page])

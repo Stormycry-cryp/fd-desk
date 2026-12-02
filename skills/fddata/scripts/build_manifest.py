@@ -137,6 +137,14 @@ for report_path in sorted(reports_dir.glob("*.json")):
         batch["started_ms"] = run["startedMs"]
     batches.append(batch)
 
+for index, (start, end, run) in enumerate(parsed_runs):
+    if run.get("source") == "empty_page":
+        require(index not in matched_run_indexes and run["count"] == 0 and run.get("startedMs", 0) > 0,
+                "空页面批次必须有零条记录及页面查询时间")
+        require(explicit_scope is not None, "空页面批次需要显式筛选范围")
+        batches.append({"start": start.isoformat(sep=" "), "end": end.isoformat(sep=" "),
+                        "source": "empty_page", "expected_rows": 0, "started_ms": run["startedMs"]})
+        manifest_scope = explicit_scope
 require(batches, "请求范围没有成功校验报告")
 batches.sort(key=lambda batch: batch["start"])
 require(parse_time(batches[0]["start"]) == requested_start, "批次未覆盖请求开始时间")

@@ -11,7 +11,7 @@ const q = <K extends Key>(key: K, opts: CallOpts<K> = {}, enabled = true) => ({
   retry: (n: number, e: unknown) => !(e instanceof RequestError && (e.missing || e.status < 500)) && n < 2,
 })
 
-export const useMeta = () => useQuery({ ...q("GET /api/meta"), staleTime: 60000 })
+export const useMeta = () => useQuery({ ...q("GET /api/meta"), staleTime: 60000, refetchInterval: 60000, refetchOnWindowFocus: true })
 export const useOverview = (line: Line, week?: string | null) => useQuery(q("GET /api/overview", { query: { line, week: week ?? "" } }, !!week))
 export const useRoster = (line: Line, week?: string | null, model?: string) => useQuery(q("GET /api/enterprises", { query: { line, week: week ?? "", ...(model ? { model } : {}) } }, !!week))
 export const useEnterprise = (id: string | null, week?: string | null) => useQuery(q("GET /api/enterprises/:id", { params: { id: id ?? "" }, query: { week: week ?? "" } }, !!id && !!week))

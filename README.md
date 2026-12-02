@@ -82,11 +82,11 @@ pnpm --dir web dev
 | `codexHome` | 已配置渠道和身份信息的 Codex Home |
 | `codexExecutable` | Codex CLI 可执行文件路径 |
 | `codexNativeExecutable` | Codex 执行入口路径 |
-| `model` / `modelProvider` / `reasoningEffort` | 后台分析及采集使用的模型、渠道与推理强度 |
+| `model` / `modelProvider` / `reasoningEffort` | 后台分析使用 `gpt-6.2-sol` / `custom` / `high` |
 | `caseAnalysisPricing.database` | 只读价格数据库路径 |
 | `caseAnalysisPricing.historyDirectories` | 实际分析用量记录目录数组，相对路径以数据目录为基准 |
 | `litellmRunner` | LiteLLM Skill runner 的实际路径 |
-| `ask.model` / `ask.reasoningEffort` | 当前问答要求 `gpt-6.1-sol` / `high` |
+| `ask.model` / `ask.reasoningEffort` | 当前问答使用 `gpt-6.2-sol` / `high`，已有会话继续对话时使用当前配置 |
 | `ask.nodeExecutable` | Node 24 可执行文件路径，安装 macOS 服务时使用 |
 | `ask.gatewayConfig` | 数据目录下的网关配置相对路径，使用 `private/zhiyi-gateway.json` |
 
@@ -117,6 +117,12 @@ uv run --frozen --directory server fd-desk import ../data/inbox/FD_在约体验_
 ```
 
 采集需要 macOS、Chrome 已登录的后台页面、允许 Apple Events JavaScript 和有效 Codex CLI 配置，通过 DOM 确认页面条件、导出和分页。执行前查看 [采集说明](collector/README.md)。
+
+每日采集通过本地规则核验记录和账户快照。企业任务、关联成员或完整周范围变化时重新计算受影响的统计，账户余额使用最新采集值。
+
+凌晨更新在本地核对档案和涨跌结论。证据支持原判断时更新引用，新增判断可从档案的生成按钮和客户列表的分析按钮提交。手动生成档案使用八组输入和输出图片。
+
+手动运行批量分析时，同一家企业的档案与涨跌原因可合并在同一请求中，按模型允许的输入大小分批提交。网关返回短期限流时保留任务，按网关返回的时间继续。网关省略时间时，根据连续限流次数延长等待。已经收到的模型结果会继续使用，等待期间仍可运行凌晨的数据更新。
 
 ## 验证
 

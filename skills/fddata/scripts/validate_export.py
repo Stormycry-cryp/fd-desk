@@ -6,8 +6,7 @@ import os
 from pathlib import Path
 
 import openpyxl
-
-from fddata_common import HEADERS, load_scope, parse_time, require
+from fddata_common import load_scope, parse_time, require, validate_headers
 
 
 def file_sha256(path):
@@ -43,10 +42,9 @@ sheet = workbook["生成记录"]
 declared_dimensions = sheet.calculate_dimension()
 sheet.reset_dimensions()
 iterator = sheet.iter_rows(values_only=True)
-headers = next(iterator, ())
-require(list(headers) == HEADERS, "导出列结构发生变化，请现场核查")
+headers = validate_headers(next(iterator, ()))
 rows = list(iterator)
-require(all(len(row) == len(HEADERS) for row in rows), "导出行列数发生变化，请现场核查")
+require(all(len(row) == len(headers) for row in rows), "导出行列数发生变化，请现场核查")
 require(len(rows) == args.expected, f"导出行数与页面总数不一致：{len(rows)} / {args.expected}")
 require(len(set(rows)) == len(rows), "存在完全相同的重复行")
 records = [dict(zip(headers, row)) for row in rows]

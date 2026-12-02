@@ -1,6 +1,6 @@
 import { useState } from "react"
 import type { AlertKind, Line, Mover, Overview } from "@spec/contract"
-import { useOverview } from "../api/hooks"
+import { useInspirationAnalysis, useOverview, useVideoAnalysis } from "../api/hooks"
 import { useMovements, useTrends } from "../api/next"
 import { useRoster } from "../api/hooks"
 import { trendName, trendOrder, trendText } from "../lib/trend"
@@ -10,7 +10,7 @@ import { alertName, failureName, lineName, patternName } from "../lib/labels"
 import { navigate } from "../lib/route"
 import { compact, num, pct, ratio, time, weekLabel, weekdaysLabel } from "../lib/format"
 import { Button, Tabs, cx } from "../ui/controls"
-import { Badge, Card, CoverageDots, Delta, ErrorState, Rate, Sev, Stat } from "../ui/display"
+import { Badge, Card, CoverageDots, Delta, ErrorState, Rate, Sev, Skel, Stat } from "../ui/display"
 import { BarList, PairBars, StackBar } from "../ui/charts"
 import { Icon } from "../ui/icons"
 import { Hint, Tooltip } from "../ui/overlays"
@@ -55,6 +55,7 @@ export const WeekPage = () => {
         <MovementReasons line={line} week={week} />
         {o.inspiration && <InspirationBlocks o={o} />}
         {o.video && <VideoBlocks o={o} />}
+        {(o.inspiration || o.video) && <ModelMix line={line} week={week} excluded={excluded} />}
       </div>
     </div>
   )
@@ -326,6 +327,98 @@ const MovementReasons = ({ line, week }: { line: Line; week: string }) => {
           <MovementCard key={m.id} m={m} showName compact />
         ))}
       </div>
+    </Card>
+  )
+}
+
+const MIX = ["var(--accent)", "#7d76ec", "var(--accent-3)", "#c4c0f5", "var(--accent-4)", "#ccc8bd", "#dcd8ce", "#e6e3db", "#eeece6", "#f3f1ec"]
+
+interface ModelStat {
+  model: string
+  tasks: number
+  points: number
+  downloaded: number
+  failed: number
+}
+
+const fold = (cells: { model: string; tasks: number; downloadRate: number; points?: number; failed?: number }[]) => {
+  const m = new Map<string, ModelStat>()
+  cells.forEach((c) => {
+    const x = m.get(c.model) ?? { model: c.model, tasks: 0, points: 0, downloaded: 0, failed: 0 }
+    x.tasks += c.tasks
+    x.points += c.points ?? 0
+    x.downloaded += c.downloadRate * c.tasks
+    x.failed += c.failed ?? 0
+    m.set(c.model, x)
+  })
+  return [...m.values()]
+}
+
+const ModelMix = ({ line, week, excluded }: { line: Line; week: string; excluded: boolean }) => {
+  const insp = line === "inspiration"
+  const qi = useInspirationAnalysis(insp ? week : null, excluded)
+  const qv = useVideoAnalysis(insp ? null : week, excluded)
+  const data = insp ? qi.data : qv.data
+  const loading = insp ? qi.isLoading : qv.isLoading
+  const by = (x: ModelStat) => (insp ? x.tasks : x.points)
+  const folded = data ? fold(data.matrix).filter((x) => by(x) > 0) : []
+  const total = folded.reduce((s, x) => s + by(x), 0) || 1
+  const all = folded.filter((x) => x.model !== "unknown" || by(x) / total >= 0.005).sort((a, b) => by(b) - by(a))
+  const share = (x: ModelStat) => (by(x) > 0 && by(x) / total < 0.01 ? "<1%" : pct(by(x) / total))
+  const head = all.length > 10 ? all.slice(0, 9) : all
+  const rest = all.slice(head.length)
+  const rows = rest.length
+    ? [...head, rest.reduce((a, x) => ({ ...a, tasks: a.tasks + x.tasks, points: a.points + x.points, downloaded: a.downloaded + x.downloaded, failed: a.failed + x.failed }), { model: `其他 ${rest.length} 个`, tasks: 0, points: 0, downloaded: 0, failed: 0 })]
+    : head
+  const half = Math.ceil(rows.length / 2)
+  const max = Math.max(1, ...rows.map(by))
+  const item = (x: ModelStat, k: number) => {
+    const other = rest.length > 0 && k === rows.length - 1
+    return {
+      key: x.model,
+      label: (
+        <span className="mm-l" title={x.model}>
+          <i style={{ background: MIX[k] ?? MIX[MIX.length - 1] }} />
+          <span>{x.model === "unknown" ? "未知" : x.model.replace(/-\d{6}$/, "")}</span>
+        </span>
+      ),
+      value: by(x),
+      tone: MIX[k] ?? MIX[MIX.length - 1],
+      display: (
+        <span className="mm-v">
+          <span className="num">{insp ? num(x.tasks) : compact(x.points)}</span>
+          <span className="faint num">{share(x)}</span>
+        </span>
+      ),
+      secondary: <Rate value={x.tasks ? x.downloaded / x.tasks : null} width={36} />,
+      onClick: other || x.model === "unknown" ? undefined : () => navigate({ page: "customers", models: [x.model] }),
+    }
+  }
+  if (!loading && !all.length) return null
+  return (
+    <Card className="span-12 model-mix" title="模型" sub={insp ? "按任务数" : "按耗点"} actions={<Button size="xs" variant="ghost" iconRight="chevRight" onClick={() => navigate({ page: "analysis" })}>分析</Button>}>
+      {loading ? (
+        <>
+          <Skel h={10} r={5} />
+          <div className="mm-cols">
+            {[0, 1].map((c) => (
+              <div key={c} className="stack" style={{ gap: 14, paddingTop: 10 }}>
+                {[0, 1, 2, 3, 4].map((i) => (
+                  <Skel key={i} h={18} />
+                ))}
+              </div>
+            ))}
+          </div>
+        </>
+      ) : (
+        <>
+          <StackBar height={10} segments={rows.map((x, k) => ({ key: x.model, value: by(x), color: MIX[k] ?? MIX[MIX.length - 1], title: `${x.model} ${share(x)}` }))} />
+          <div className="mm-cols">
+            <BarList max={max} items={rows.slice(0, half).map((x, k) => item(x, k))} />
+            {rows.length > 1 && <BarList max={max} items={rows.slice(half).map((x, k) => item(x, k + half))} />}
+          </div>
+        </>
+      )}
     </Card>
   )
 }

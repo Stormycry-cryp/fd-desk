@@ -129,7 +129,7 @@
 
 - 位置：`agent/`，Node 24，依赖 `@earendil-works/pi-durable`、`@earendil-works/pi-ai`、`@earendil-works/chord`，在 `agent/` 内单独安装，锁定版本。
 - 监听 `127.0.0.1:8766`。Python 后端把 `/api/ask/*` 转发给它，前端只访问 8765。
-- 模型：知衣网关的 `gpt-6.1-sol`，推理强度 `high`，使用 Responses 接口。`data/runtime.json` 的 `ask` 一节记录模型、强度、Node 路径及 `gatewayConfig`，后者指向 `data/private/` 内的网关配置文件，服务地址和密钥独立保存。
+- 模型：知衣网关的 `gpt-6.2-sol`，推理强度 `max`，使用 Responses 接口。`data/runtime.json` 的 `ask` 一节记录模型、强度、Node 路径及 `gatewayConfig`，后者指向 `data/private/` 内的网关配置文件，服务地址和密钥独立保存。
 - 存储：会话保存在 `data/ask/`，使用 pi-durable 的 JSONL 存储。
 - 工具：业务数据通过 HTTP 只读查询 8765 上的已有接口，覆盖总览、客户名单、企业档案、任务、全部生成记录、记录分析、多周趋势、连续尝试、预警、分析矩阵、提示词簇、模板与监控、变动原因、每日用量、结论、批注等模块。查询支持字段选择、排序、分页和裁剪前分组汇总；文字结果单次不超过 20 KB，明确标记裁剪和分页范围。另提供计算工具与真实任务图片查看工具。查询次数按分析需要安排。
 - 上下文：每条用户消息附带 `AskContext`。系统说明要求先依据上下文确定产品线、周和企业；口径不明确且会影响结论时，用 `clarify` 块反问一次。

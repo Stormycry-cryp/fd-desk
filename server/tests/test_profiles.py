@@ -12,6 +12,7 @@ from uuid import uuid4
 import pytest
 
 from fd_desk.engine import Engine
+from fd_desk.movements import Movements
 from fd_desk.profile_facts import calculate
 from fd_desk.store import Store
 
@@ -58,7 +59,7 @@ def test_three_real_model_outputs():
     from fd_desk.jobs import Jobs
     from fd_desk.media import Thumbnails
     from fd_desk.model_runner import ModelRunner
-    from fd_desk.profiles import ProfileOutput, Profiles
+    from fd_desk.profiles import ProfileRevisionOutput, Profiles
     from fd_desk.rework_store import Repo
 
     directory = Path(os.environ["FD_PROFILE_VERIFY_THREE"]).resolve()
@@ -70,6 +71,7 @@ def test_three_real_model_outputs():
     jobs = Jobs(repo, store)
     context = SimpleNamespace(store=store, repo=repo, jobs=jobs, engine=Engine(store), model=ModelRunner(store), media=Thumbnails(directory))
     profiles = Profiles(context)
+    context.movements = Movements(context)
     try:
         with store.connection() as conn:
             rows = conn.execute("""
@@ -87,9 +89,10 @@ def test_three_real_model_outputs():
             completed = jobs.wait(job["id"])
             assert completed["state"] == "done"
             answer = directory / "analysis" / job["id"] / "answer.json"
-            result = ProfileOutput.model_validate_json(answer.read_text())
+            result = ProfileRevisionOutput.model_validate_json(answer.read_text())
             input_data = json.loads((answer.parent / "input.json").read_text())
             assert len(input_data["images"]) == 8
+            assert len(result.observations) == 8
             assert all(key in input_data["evidenceCatalog"] for insight in result.insights for key in insight.evidenceIds)
             assert all(not Path(image[side]).exists() for image in input_data["images"] for side in ("input", "output"))
             assert profiles.get(row[0])["version"] > 0
@@ -124,6 +127,7 @@ def test_roster_real_subset_mutations():
     context = SimpleNamespace(store=store, repo=repo, jobs=jobs, engine=engine, cache=QueryCache(store))
     profiles = Profiles(context)
     context.profiles = profiles
+    context.movements = Movements(context)
     app = FastAPI()
     mount(app, context)
     client = TestClient(app)
@@ -239,8 +243,8 @@ def test_persistent_profile_cache_real_subset():
         with store.connection() as conn:
             assert all(json.loads(row[0]) == {key: settings[key] for key in ("thresholds", "trends")} for row in conn.execute("SELECT thresholds FROM profile_calculation_cache WHERE enterprise=?", (enterprise,)))
             conn.execute("UPDATE coverage SET day=day WHERE rowid=(SELECT rowid FROM coverage LIMIT 1)")
-        changed_revision = store.revisions()["facts_revision"]
-        assert changed_revision > before["facts_revision"]
+        assert store.revisions()["facts_revision"] > before["facts_revision"]
+        changed_revision = store.profile_facts_revision(enterprise)
         assert updated.facts(enterprise) == calculate(updated.engine, enterprise)
         assert updated.snapshot_stats(enterprise) == updated.calculate_snapshot_stats(enterprise)
         with store.connection() as conn:

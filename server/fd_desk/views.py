@@ -1,3 +1,4 @@
+import json
 from collections import Counter
 from datetime import timedelta
 
@@ -234,9 +235,11 @@ def mover_reason(engine, line, week, mover):
     with engine.store.connection() as conn:
         available = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rework_objects'").fetchone()
         if available:
-            row = conn.execute("SELECT json_extract(value,'$.headline') FROM rework_objects WHERE kind='movement' AND enterprise_id=? AND line=? AND week=? AND state='done' ORDER BY rowid DESC LIMIT 1", (mover["enterprise"]["id"], line, week)).fetchone()
-            if row and row[0]:
-                return row[0]
+            rows = conn.execute("SELECT value FROM rework_objects WHERE kind='movement' AND enterprise_id=? AND line=? AND week=? AND state='done' ORDER BY rowid DESC", (mover["enterprise"]["id"], line, week))
+            for row in rows:
+                item = json.loads(row[0])
+                if item["headline"] and engine.movement_facts.current(item):
+                    return item["headline"]
     current, previous, _ = engine.comparable(line, week, mover["enterprise"]["id"])
     dimension = "intent" if line == "inspiration" else "mode"
     current_values = current.groupby(dimension).size() if line == "inspiration" else current.groupby(dimension).points.sum()

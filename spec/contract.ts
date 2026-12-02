@@ -15,6 +15,7 @@ export interface Job {
   error: ApiError | null
   createdAt: Timestamp
   finishedAt: Timestamp | null
+  nextAttemptAt?: Timestamp
 }
 export interface Locator {
   page: PageKey
@@ -85,7 +86,7 @@ export type FollowupState = "todo" | "contacted" | "replied" | "shelved"
 export type AttachmentKind = "template" | "opportunity" | "chain" | "movement" | "trial" | "case"
 export interface Followup { id: Id; line: Line; week: WeekKey; enterprise: EnterpriseRef; goal: Pool; reason: string; evidence: Evidence[]; attachments: { kind: AttachmentKind; id: Id; label: string; target: Locator }[]; script: Authored; state: FollowupState; reply: string | null; contactedAt: Timestamp | null; outcome: TouchOutcome | null; suggested: boolean; rank: number | null }
 export interface PipelineStep { kind: JobKind; state: JobState; progress: { done: number; total: number }; detail: string | null; error: ApiError | null; startedAt: Timestamp | null; finishedAt: Timestamp | null }
-export interface PipelineRun { id: Id; trigger: "collector" | "manual"; week: WeekKey | null; steps: PipelineStep[]; startedAt: Timestamp; finishedAt: Timestamp | null }
+export interface PipelineRun { id: Id; trigger: "collector" | "manual"; week: WeekKey | null; steps: PipelineStep[]; startedAt: Timestamp; finishedAt: Timestamp | null; nextAttemptAt?: Timestamp }
 export interface AskContext { page: PageKey | "report"; line: Line; week: WeekKey | null; excluded: boolean; enterprise: Id | null; tab: string | null; filters: Record<string, string>; selection: { kind: "chart" | "row" | "cell" | "insight" | "template"; label: string; data: Record<string, string | number | null> } | null }
 export type AskBlock =
   | { type: "text"; text: string }
@@ -246,7 +247,7 @@ export interface ApiCases {
   "GET /api/cases/batches": { query: { line: Line }; response: CaseBatch[] }
   "GET /api/cases/batches/:id": { response: CaseBatch & { rows: CaseRow[] } }
   "DELETE /api/cases/batches/:id": { response: null }
-  "POST /api/cases/analyses/estimate": { body: { items: CaseRef[] }; response: { cases: number; images: number; estimated: number; currency: string } }
+  "POST /api/cases/analyses/estimate": { body: { items: CaseRef[] }; response: { cases: number; images: number; estimated: number | null; currency: string } }
   "POST /api/cases/analyses": { body: { line: Line; items: CaseRef[]; question?: string }; response: CaseAnalysis }
   "GET /api/cases/analyses": { query: { line: Line }; response: CaseAnalysis[] }
   "GET /api/cases/analyses/:id": { response: CaseAnalysis }
@@ -257,8 +258,8 @@ export interface ApiCases {
 
 export interface ApiNext extends ApiRecords, ApiCases {
   "POST /api/profiles/init": { response: PipelineRun }
-  "GET /api/profiles/:id": { response: Profile }
-  "GET /api/profiles": { query: { ids: string }; response: Profile[] }
+  "GET /api/profiles/:id": { query: { week?: WeekKey }; response: Profile }
+  "GET /api/profiles": { query: { ids: string; week?: WeekKey }; response: Profile[] }
   "GET /api/profiles/:id/versions": { response: ProfileVersion[] }
   "POST /api/profiles/:id/refresh": { response: Job }
   "PUT /api/profiles/:id/tags": { body: { dimension: TagDimension; value: string | null }; response: Profile }
@@ -303,7 +304,7 @@ export interface ApiNext extends ApiRecords, ApiCases {
   "POST /api/followups": { body: { line: Line; week: WeekKey; enterprise: Id; goal: Pool; reason?: string; script?: string; attachments?: { kind: AttachmentKind; id: Id }[] }; response: Followup }
   "PATCH /api/followups/:id": { body: Partial<{ goal: Pool; state: FollowupState; script: string; reply: string | null; suggested: boolean; attachments: { kind: AttachmentKind; id: Id }[] }>; response: Followup }
   "DELETE /api/followups/:id": { response: null }
-  "GET /api/pipeline": { response: { latest: PipelineRun | null; history: PipelineRun[]; accounts: { latest: AccountCollection | null; lastSuccessAt: Timestamp | null }; limits: { profilesPerRun: number; concurrency: number }; initialization: { id: string; state: "running" | "waiting" | "complete"; requestedAt: Timestamp; nextAttemptAt: Timestamp | null; eligible: number; completed: number; remaining: number } | null; capacity: { totalLimit: number; reservedSlots: number; serviceLimit: number; backgroundLimit: number; running: number; queued: number; categories: { category: string; state: "queued" | "running"; count: number }[] } } }
+  "GET /api/pipeline": { response: { latest: PipelineRun | null; history: PipelineRun[]; accounts: { latest: AccountCollection | null; lastSuccessAt: Timestamp | null }; limits: { concurrency: number }; initialization: { id: string; state: "running" | "manual" | "complete"; requestedAt: Timestamp; nextAttemptAt: Timestamp | null; eligible: number; completed: number; remaining: number } | null; capacity: { totalLimit: number; reservedSlots: number; serviceLimit: number; backgroundLimit: number; running: number; queued: number; categories: { category: string; state: "queued" | "running"; count: number }[] } } }
   "POST /api/pipeline/run": { body: { steps?: PipelineJobKind[]; week?: WeekKey }; response: PipelineRun }
   "GET /api/jobs/:id": { response: Job }
   "POST /api/findings/:id/recheck": { response: Job }

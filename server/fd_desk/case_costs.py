@@ -24,8 +24,10 @@ class CaseCosts:
             connection.execute("BEGIN")
             model = connection.execute("SELECT * FROM model_pricing WHERE model_id=?", (configuration["model"],)).fetchone()
             providers = connection.execute("SELECT id,cost_multiplier FROM providers WHERE app_type='codex' AND is_current=1").fetchall()
-        if model is None or len(providers) != 1:
-            raise ApiProblem(503, "case_price_unavailable", "当前模型单价或当前 Codex CLI 渠道无法确定")
+        if model is None:
+            return None, source
+        if len(providers) != 1:
+            raise ApiProblem(503, "case_price_unavailable", "当前 Codex CLI 渠道无法确定")
         price = {"model": configuration["model"], "provider": providers[0]["id"], "currency": "USD",
                  "input": model["input_cost_per_million"], "output": model["output_cost_per_million"],
                  "cacheRead": model["cache_read_cost_per_million"], "cacheWrite": model["cache_creation_cost_per_million"],
@@ -57,6 +59,8 @@ class CaseCosts:
 
     def quote(self, inputs):
         price, source = self.price()
+        if price is None:
+            return {"estimated": None, "spent": None, "currency": "USD"}, None
         roots = {self.directory / "analysis"}
         roots.update((self.directory / value).resolve() for value in source.get("historyDirectories", []))
         samples = {path for root in roots for path in sorted(root.glob("*/usage.json"), key=lambda path: path.stat().st_mtime, reverse=True)[:100]}
@@ -79,6 +83,5 @@ class CaseCosts:
             amounts.append(self.amount(counts, price) * scale)
             if len(amounts) == 20:
                 break
-        if not amounts:
-            raise ApiProblem(503, "case_usage_unavailable", "缺少当前模型已完成的 Case 分析用量，无法计算金额预估")
-        return {"estimated": float(round(median(amounts), 6)), "spent": None, "currency": price["currency"]}, price
+        estimated = float(round(median(amounts), 6)) if amounts else None
+        return {"estimated": estimated, "spent": None, "currency": price["currency"]}, price

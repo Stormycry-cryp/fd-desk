@@ -4,13 +4,13 @@ import csv
 import datetime
 import gzip
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
 
 import openpyxl
-
-from fddata_common import HEADERS, SCOPE_FIELDS, parse_time, require, scope_from_record
+from fddata_common import HEADERS, SCOPE_FIELDS, parse_time, require, scope_from_record, validate_headers
 
 TIME_INDEX = HEADERS.index("时间")
 SCENE_INDEX = HEADERS.index("生成场景")
@@ -59,7 +59,7 @@ def check_ranges(items, requested_start, requested_end, label):
     ranges.sort(key=lambda entry: entry[0])
     require(ranges[0][0] == requested_start, f"{label}开始时间与请求范围不一致")
     require(ranges[-1][1] == requested_end, f"{label}结束时间与请求范围不一致")
-    for previous, current in zip(ranges, ranges[1:]):
+    for previous, current in itertools.pairwise(ranges):
         require(current[0] == previous[1] + datetime.timedelta(seconds=1), f"{label}时间存在间隔或重叠")
     return ranges
 
@@ -112,8 +112,14 @@ archive_targets = []
 archive_reports = []
 report_partials = []
 input_identities = set()
+exported_batches = []
 for start, end, batch in batch_ranges:
     expected_rows = parse_count(batch["expected_rows"], "批次 expected_rows")
+    if batch.get("source") == "empty_page":
+        require(expected_rows == 0 and parse_count(batch["started_ms"], "空页面查询时间") > 0,
+                "空页面批次必须有零条记录及页面查询时间")
+        require("file" not in batch and "report" not in batch, "空页面批次不可引用导出文件")
+        continue
     source = Path(batch["file"]).resolve()
     report_path = Path(batch["report"]).resolve()
     require(source.is_file(), f"源文件不存在：{source}")
@@ -126,7 +132,7 @@ for start, end, batch in batch_ranges:
     report = json.loads(report_bytes)
     require(Path(report["source"]).resolve() == source, f"报告引用的源文件不一致：{report_path}")
     require(parse_time(report["requested_start"]) == start and parse_time(report["requested_end"], end_of_day=True) == end, f"报告日期与批次不一致：{report_path}")
-    require(report["headers"] == HEADERS, f"报告列结构不一致：{report_path}")
+    validate_headers(report["headers"])
     require(report["expected_rows_ui"] == expected_rows and report["actual_rows"] == expected_rows, f"报告行数与批次不一致：{report_path}")
     if any(field not in report for field in SCOPE_FIELDS):
         require(manifest.get("scope_explicit_for_legacy_reports") is True, f"旧报告缺少范围依据：{report_path}")
@@ -137,6 +143,7 @@ for start, end, batch in batch_ranges:
     source_hash = file_sha256(source)
     require(report["sha256"] == source_hash, f"源文件校验值与报告不一致：{source}")
     sources.append({"path": source, "stat": stat, "sha256": source_hash, "report": report, "report_bytes": report_bytes})
+    exported_batches.append((start, end, batch))
     report_paths.append(report_path)
     if archive_dir is not None:
         require(stat.st_dev == archive_dir.stat().st_dev, f"源文件与归档目录不在同一文件系统：{source}")
@@ -158,6 +165,7 @@ if archive_dir is not None:
     for path in archive_new_paths:
         require(not os.path.lexists(path), f"归档目标或暂存文件已存在：{path}")
 
+headers = max((item["report"]["headers"] for item in sources), key=len, default=HEADERS)
 days = collections.Counter()
 scenes = collections.Counter()
 states = collections.Counter()
@@ -169,20 +177,22 @@ same_time_rows = set()
 weekly_index = 0
 with gzip.open(output_partial, "xt", encoding="utf-8-sig", newline="") as handle:
     writer = csv.writer(handle)
-    writer.writerow(HEADERS)
-    for (start, end, batch), source_info, report_path in zip(batch_ranges, sources, report_paths):
+    writer.writerow(headers)
+    for (start, end, batch), source_info, report_path in zip(exported_batches, sources, report_paths):
         path = source_info["path"]
         workbook = openpyxl.load_workbook(path, read_only=True, data_only=True)
         sheet = workbook["生成记录"]
         declared_dimensions = sheet.calculate_dimension()
         sheet.reset_dimensions()
         iterator = sheet.iter_rows(values_only=True)
-        require(list(next(iterator)) == HEADERS, f"导出列结构不一致：{path}")
+        source_headers = validate_headers(next(iterator))
+        require(source_headers == source_info["report"]["headers"], f"导出列结构与报告不一致：{path}")
         rows = []
         batch_days = collections.Counter()
         batch_scenes = collections.Counter()
         for row in iterator:
-            require(len(row) == len(HEADERS), f"导出行列数不一致：{path}")
+            require(len(row) == len(source_headers), f"导出行列数不一致：{path}")
+            row = row + (None,) * (len(headers) - len(source_headers))
             timestamp = parse_time(row[TIME_INDEX])
             require(start <= timestamp <= end, f"记录超出批次时间范围：{path} {timestamp}")
             scene = row[SCENE_INDEX]
@@ -240,6 +250,9 @@ with gzip.open(output_partial, "xt", encoding="utf-8-sig", newline="") as handle
             result_batch["report"] = str(archive_reports[len(final_batches)])
         final_batches.append(result_batch)
 
+final_batches.extend({**batch, "actual_rows": 0, "days": {}, "scenes": {}}
+                     for _, _, batch in batch_ranges if batch.get("source") == "empty_page")
+final_batches.sort(key=lambda batch: batch["start"])
 if expected_total is not None:
     require(actual_rows == expected_total, f"合计与完整范围页面总数不一致：{actual_rows} / {expected_total}")
 weekly_checks = []
@@ -254,9 +267,9 @@ output_rows = 0
 output_previous_time = None
 with gzip.open(output_partial, "rt", encoding="utf-8-sig", newline="") as handle:
     reader = csv.reader(handle)
-    require(next(reader) == HEADERS, "输出文件列结构不一致")
+    require(next(reader) == headers, "输出文件列结构不一致")
     for row in reader:
-        require(len(row) == len(HEADERS), "输出文件行列数不一致")
+        require(len(row) == len(headers), "输出文件行列数不一致")
         timestamp = parse_time(row[TIME_INDEX])
         require(output_previous_time is None or timestamp >= output_previous_time, "输出文件时间顺序错误")
         output_previous_time = timestamp
@@ -272,7 +285,7 @@ summary = {
     "csv_format": "UTF-8 BOM, gzip",
     "csv_size_bytes": output_partial.stat().st_size,
     "csv_sha256": file_sha256(output_partial),
-    "columns": HEADERS,
+    "columns": headers,
     "days": dict(sorted(days.items())),
     "scenes": dict(scenes),
     "states": dict(states),

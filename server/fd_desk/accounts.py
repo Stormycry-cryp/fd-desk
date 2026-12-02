@@ -86,10 +86,16 @@ class Accounts:
         return {"latest": run_value(latest) if latest else None, "lastSuccessAt": successful}
 
     def begin(self):
-        key = uuid4().hex
+        started = now()
         with self.store.lock, self.store.connection() as conn:
-            conn.execute("INSERT INTO account_runs(id,started_at,state) VALUES (?,?,'running')", (key, now()))
-        return key
+            conn.execute("BEGIN IMMEDIATE")
+            active = conn.execute("""SELECT id FROM account_runs WHERE state IN ('queued','running') AND started_at>=?
+                ORDER BY started_at DESC,rowid DESC LIMIT 1""", (started[:10],)).fetchone()
+            if active:
+                return active["id"]
+            key = uuid4().hex
+            conn.execute("INSERT INTO account_runs(id,started_at,state) VALUES (?,?,'running')", (key, started))
+            return key
 
     def failed(self, key, error):
         with self.store.lock, self.store.connection() as conn:
@@ -225,7 +231,17 @@ class Accounts:
                     if child and process_start(child["pid"]) == child["processStart"]:
                         return run_value(active)
                 self.failed(active["id"], {"code": "collection_interrupted", "message": "上次账户采集已中断，重新读取当前快照"})
-            key = self.begin()
+            key = None
+            active_path = directory / "active.json"
+            if active_path.is_file():
+                progress = json.loads(active_path.read_text())
+                with self.store.connection() as conn:
+                    previous = conn.execute("SELECT id,started_at FROM account_runs WHERE id=? AND state='failed'", (progress["run"],)).fetchone()
+                if previous and previous["started_at"][:10] == now()[:10]:
+                    key = previous["id"]
+                    self.resume(key)
+            if key is None:
+                key = self.begin()
             try:
                 process = subprocess.Popen([sys.executable, str(ROOT / "collector/accounts.py"), "--run-id", key, "--force"],
                                            cwd=ROOT, env={**os.environ, "FD_DESK_DATA_DIR": str(self.store.directory)},

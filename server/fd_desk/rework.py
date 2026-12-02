@@ -46,7 +46,8 @@ class ReworkContext:
 
     async def watch(self):
         while True:
-            await asyncio.to_thread(self.pipeline.consume_initialization)
+            await asyncio.to_thread(self.jobs.resume_ready)
+            await asyncio.to_thread(self.pipeline.resume_ready)
             await asyncio.to_thread(self.pipeline.consume_event)
             await asyncio.sleep(15)
 

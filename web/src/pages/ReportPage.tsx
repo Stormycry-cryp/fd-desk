@@ -1,12 +1,14 @@
+import { useRef } from "react"
 import type { Line, ReportLine } from "@spec/contract"
-import { useReport, useCall } from "../api/hooks"
+import { useReport } from "../api/hooks"
 import { useCtx, isoWeek } from "../lib/ctx"
 import { lineName } from "../lib/labels"
 import { navigate } from "../lib/route"
 import { compact, num, pct, weekLabel, weekdaysLabel } from "../lib/format"
 import { Button } from "../ui/controls"
-import { Delta, ErrorState, InlineEdit, Skel, SourceTag, Stat } from "../ui/display"
-import { Toaster, toast } from "../ui/overlays"
+import { Delta, ErrorState, Skel, Stat } from "../ui/display"
+import { Toaster } from "../ui/overlays"
+import { SnapActions } from "../ui/snapshot"
 import { WeekPicker } from "../shell/WeekPicker"
 import { pickPair } from "./common"
 import { useOverview } from "../api/hooks"
@@ -16,9 +18,8 @@ import { useMovements } from "../api/next"
 export const ReportPage = () => {
   const { week, excluded } = useCtx()
   const q = useReport(week)
-  const put = useCall("PUT /api/report", ["GET /api/report"])
   const r = q.data
-  const save = (k: "done" | "next", text: string) => put.mutate({ body: { week: week!, [k]: text, source: "manual" } }, { onSuccess: () => toast("已保存", { tone: "ok", ms: 1500 }), onError: (e: any) => toast(e.message, { tone: "error" }) })
+  const ref = useRef<HTMLDivElement>(null)
   return (
     <>
       <div className="report-bar no-print">
@@ -27,11 +28,9 @@ export const ReportPage = () => {
         </Button>
         <span className="spacer" />
         <WeekPicker />
-        <Button size="sm" variant="primary" icon="printer" onClick={() => window.print()}>
-          打印
-        </Button>
+        {week && <SnapActions target={ref} name={`FD周报-第${isoWeek(week)}周-${week}`} ready={!!r} />}
       </div>
-      <div className="report">
+      <div className="report" ref={ref}>
         {!week || q.isLoading ? (
           <Skel h={600} />
         ) : q.error || !r ? (
@@ -45,25 +44,6 @@ export const ReportPage = () => {
             {r.lines.map((l) => (
               <LineBlock key={l.line} l={l} excluded={excluded} week={week} />
             ))}
-            <h2>
-              本周做了什么 <SourceTag a={r.done} />
-            </h2>
-            <InlineEdit value={r.done?.text ?? ""} placeholder="写下本周的动作" onSave={(v) => save("done", v)} />
-            <div className="row" style={{ gap: 24, marginTop: 12, fontSize: 13.5, color: "var(--ink-3)" }}>
-              <span>
-                跟进已联系 <b className="num" style={{ color: "var(--ink)" }}>{r.touches.sent}</b>
-              </span>
-              <span>
-                已回复 <b className="num" style={{ color: "var(--ink)" }}>{r.touches.replied}</b>
-              </span>
-              <span>
-                有结果 <b className="num" style={{ color: "var(--ink)" }}>{r.touches.withOutcome}</b>
-              </span>
-            </div>
-            <h2>
-              下周做什么 <SourceTag a={r.next} />
-            </h2>
-            <InlineEdit value={r.next?.text ?? ""} placeholder="写下下周计划" onSave={(v) => save("next", v)} />
           </>
         )}
       </div>

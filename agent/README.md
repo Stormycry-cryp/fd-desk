@@ -1,6 +1,6 @@
 # fd-desk 问答服务
 
-此服务使用 Node 24、pi-durable JSONL、pi-ai 和 chord，独立监听 `127.0.0.1:8766`。服务只读取 `data/private/zhiyi-gateway.json` 的 `baseURL` 和 `apiKey`，只调用 `gpt-6.1-sol` 的 Responses 接口，推理强度为 `high`。会话和恢复数据存放在 `data/ask/`。
+此服务使用 Node 24、pi-durable JSONL、pi-ai 和 chord，独立监听 `127.0.0.1:8766`。服务读取 `data/private/zhiyi-gateway.json` 的 `baseURL` 和 `apiKey`，模型与推理强度读取 `data/runtime.json` 的 `ask` 配置，当前使用 `gpt-6.2-sol` 的 Responses 接口，推理强度为 `high`。已有会话继续对话时使用当前模型配置。会话和恢复数据存放在 `data/ask/`。
 
 在仓库根目录安装依赖和运行：
 
